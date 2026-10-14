@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- background -->
+    <linearGradient id="bg" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#1b2160"/>
+      <stop offset="0.55" stop-color="#0d1236"/>
+      <stop offset="1" stop-color="#070a1f"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.42" r="0.5">
+      <stop offset="0" stop-color="#5b8def" stop-opacity="0.55"/>
+      <stop offset="0.5" stop-color="#7c3aed" stop-opacity="0.18"/>
+      <stop offset="1" stop-color="#7c3aed" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/>
+      <stop offset="0.25" stop-color="#ffffff" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.08"/>
+    </linearGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#8fb4ff" stroke-opacity="0.07" stroke-width="2"/>
+    </pattern>
+    <clipPath id="squircle"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+
+    <!-- resting blocks (glassy dark blue) -->
+    <linearGradient id="sTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#4f86ff"/><stop offset="1" stop-color="#2f5fd6"/>
+    </linearGradient>
+    <linearGradient id="sLeft" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2447a8"/><stop offset="1" stop-color="#16296b"/>
+    </linearGradient>
+    <linearGradient id="sRight" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#172f7a"/><stop offset="1" stop-color="#0c1749"/>
+    </linearGradient>
+
+    <!-- hero block (neon cyan → violet) -->
+    <linearGradient id="hTop" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#b9fbff"/><stop offset="1" stop-color="#5eead4"/>
+    </linearGradient>
+    <linearGradient id="hLeft" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#3b82f6"/>
+    </linearGradient>
+    <linearGradient id="hRight" x1="0" y1="0" x2="0.4" y2="1">
+      <stop offset="0" stop-color="#6366f1"/><stop offset="1" stop-color="#9333ea"/>
+    </linearGradient>
+    <linearGradient id="beam" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#67e8f9" stop-opacity="0"/>
+      <stop offset="1" stop-color="#67e8f9" stop-opacity="0.45"/>
+    </linearGradient>
+    <radialGradient id="slotGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#67e8f9" stop-opacity="0.9"/>
+      <stop offset="1" stop-color="#67e8f9" stop-opacity="0"/>
+    </radialGradient>
+
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="28"/>
+    </filter>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="18"/>
+      <feOffset dy="16"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.45"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- tile -->
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  </g>
+  <g clip-path="url(#squircle)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#grid)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#halo)"/>
+  </g>
+
+  <!-- back block -->
+  <g stroke="#9cc0ff" stroke-opacity="0.35" stroke-width="3" stroke-linejoin="round">
+    <polygon points="512,295 659.2,380 512,465 364.8,380" fill="url(#sTop)"/>
+  </g>
+
+  <!-- left block -->
+  <g stroke="#9cc0ff" stroke-opacity="0.35" stroke-width="3" stroke-linejoin="round">
+    <polygon points="217.6,465 364.8,550 364.8,720 217.6,635" fill="url(#sLeft)"/>
+    <polygon points="512,465 364.8,550 364.8,720 512,635" fill="url(#sRight)"/>
+    <polygon points="364.8,380 512,465 364.8,550 217.6,465" fill="url(#sTop)"/>
+  </g>
+
+  <!-- right block -->
+  <g stroke="#9cc0ff" stroke-opacity="0.35" stroke-width="3" stroke-linejoin="round">
+    <polygon points="512,465 659.2,550 659.2,720 512,635" fill="url(#sLeft)"/>
+    <polygon points="806.4,465 659.2,550 659.2,720 806.4,635" fill="url(#sRight)"/>
+    <polygon points="659.2,380 806.4,465 659.2,550 512,465" fill="url(#sTop)"/>
+  </g>
+
+  <!-- landing slot: glowing floor + beam -->
+  <ellipse cx="512" cy="720" rx="150" ry="80" fill="url(#slotGlow)" opacity="0.55" filter="url(#soft)"/>
+  <polygon points="512,635 659.2,720 512,805 364.8,720" fill="#67e8f9" fill-opacity="0.12"
+           stroke="#a5f3fc" stroke-width="4" stroke-dasharray="14 10" stroke-linejoin="round"/>
+  <polygon points="364.8,460 512,545 659.2,460 659.2,720 512,805 364.8,720" fill="url(#beam)" opacity="0.5"/>
+
+  <!-- hero block glow -->
+  <polygon points="512,205 659.2,290 659.2,460 512,545 364.8,460 364.8,290"
+           fill="#38bdf8" opacity="0.75" filter="url(#glow)"/>
+
+  <!-- hero block -->
+  <g stroke-linejoin="round">
+    <polygon points="364.8,290 512,375 512,545 364.8,460" fill="url(#hLeft)"/>
+    <polygon points="659.2,290 512,375 512,545 659.2,460" fill="url(#hRight)"/>
+    <polygon points="512,205 659.2,290 512,375 364.8,290" fill="url(#hTop)"/>
+    <!-- crisp highlight edges -->
+    <polyline points="364.8,290 512,375 659.2,290" fill="none" stroke="#ffffff" stroke-opacity="0.9" stroke-width="4"/>
+    <line x1="512" y1="375" x2="512" y2="545" stroke="#ffffff" stroke-opacity="0.55" stroke-width="3"/>
+    <polygon points="512,205 659.2,290 659.2,460 512,545 364.8,460 364.8,290"
+             fill="none" stroke="#e0fbff" stroke-opacity="0.6" stroke-width="3"/>
+  </g>
+
+  <!-- sparkles -->
+  <g fill="#e0fbff">
+    <path d="M760 250 l8 22 22 8 -22 8 -8 22 -8 -22 -22 -8 22 -8z" opacity="0.95"/>
+    <path d="M280 300 l5 14 14 5 -14 5 -5 14 -5 -14 -14 -5 14 -5z" opacity="0.7"/>
+    <circle cx="720" cy="170" r="4" opacity="0.6"/>
+    <circle cx="320" cy="200" r="3" opacity="0.5"/>
+    <circle cx="830" cy="360" r="3" opacity="0.5"/>
+  </g>
+
+  <!-- glass rim -->
+  <rect x="101.5" y="101.5" width="821" height="821" rx="183.5" fill="none" stroke="url(#rim)" stroke-width="3"/>
+</svg>

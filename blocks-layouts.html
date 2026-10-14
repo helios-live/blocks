@@ -1,0 +1,646 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>blocks · 10 layouts · 5 ingredients</title>
+<style>
+/* ============================================================
+   VERBATIM app tokens from core/internal/web/style.css
+   ============================================================ */
+:root {
+  --bg:#ffffff; --bg-chrome:#f7f7f8; --bg-elevated:#ffffff; --bg-user:#f0f0f1;
+  --bg-hover:#ececee; --bg-code:#f6f6f7; --border:#e6e6e8; --border-strong:#d8d8db;
+  --text:#1c1c1e; --text-soft:#57575c; --text-dim:#8a8a90;
+  --accent:#2f6feb; --green:#1a7f4b; --red:#c0392b; --amber:#b7791f; --violet:#7c5cff;
+  --mono:ui-monospace,"SF Mono","Menlo","Berkeley Mono",monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;
+  --radius:10px; --col:760px; --scroll-thumb:#d5d5d8; --focus-border:#b9c7e6;
+  color-scheme:light;
+}
+:root[data-theme="dark"] {
+  --bg:#1c1c1e; --bg-chrome:#232326; --bg-elevated:#2a2a2e; --bg-user:#2c2c30;
+  --bg-hover:#333338; --bg-code:#242428; --border:#34343a; --border-strong:#45454c;
+  --text:#ececf0; --text-soft:#b6b6be; --text-dim:#8a8a94;
+  --accent:#5b8def; --green:#4ec282; --red:#ef6a5a; --amber:#e0a84e; --violet:#9b85ff;
+  --scroll-thumb:#3d3d44; --focus-border:#4a5a7a;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--sans);
+  font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+body{display:flex;flex-direction:column;overflow:hidden;user-select:none;}
+
+.tabbar{height:38px;flex:0 0 auto;background:var(--bg-chrome);border-bottom:1px solid var(--border);display:flex;align-items:stretch;}
+.tab{display:flex;align-items:center;gap:7px;padding:0 12px;max-width:360px;min-width:180px;
+  border-right:1px solid var(--border);color:var(--text-dim);font-size:12.5px;}
+.tab.active{background:var(--bg);color:var(--text);}
+.tab .tab-badge{width:15px;height:15px;border-radius:4px;background:linear-gradient(135deg,#6c8cff,#9b6cff);
+  flex:0 0 auto;display:grid;place-items:center;font-size:9px;font-weight:700;color:#fff;}
+.tab .tab-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.header{height:46px;flex:0 0 auto;display:flex;align-items:center;padding:0 18px;
+  border-bottom:1px solid var(--border);gap:10px;}
+.header .title{font-size:13.5px;font-weight:600;}
+.header .root{font-family:var(--mono);font-size:11.5px;color:var(--text-dim);background:var(--bg-code);
+  padding:3px 8px;border-radius:6px;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.header .spacer{flex:1;}
+.icon-btn{height:28px;min-width:28px;padding:0 9px;border-radius:7px;border:none;background:transparent;
+  color:var(--text-soft);display:grid;place-items:center;cursor:pointer;font:600 12px var(--sans);}
+.icon-btn:hover{background:var(--bg-hover);color:var(--text);}
+.icon-btn.on{background:var(--bg-hover);color:var(--text);}
+
+@keyframes spin{to{transform:rotate(360deg);}}
+@keyframes pulse{0%,100%{opacity:.45;}50%{opacity:1;}}
+@keyframes rise{from{transform:translateY(5px);opacity:0;}}
+@keyframes slidein{from{transform:translateX(12px);opacity:0;}}
+
+#stage{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;}
+.mode{flex:1;min-height:0;display:flex;}
+
+/* atoms */
+.mini-spin{width:11px;height:11px;flex:0 0 auto;border:2px solid var(--border-strong);
+  border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--border-strong);flex:0 0 auto;display:inline-block;}
+.dot.run{background:var(--accent);animation:pulse 1.2s ease-in-out infinite;}
+.dot.done{background:var(--green);} .dot.wait{background:var(--amber);animation:pulse 1.2s ease-in-out infinite;}
+.dot.fail{background:var(--red);} .dot.idle{background:var(--border-strong);}
+.frac{font-family:var(--mono);font-size:11px;color:var(--text-dim);white-space:nowrap;}
+.tag{font-family:var(--mono);font-size:10px;letter-spacing:.05em;text-transform:uppercase;
+  color:var(--text-dim);border:1px solid var(--border);border-radius:5px;padding:1px 5px;white-space:nowrap;}
+.tag.run{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,var(--border));}
+.tag.wait{color:var(--amber);border-color:color-mix(in srgb,var(--amber) 40%,var(--border));}
+.tag.done{color:var(--green);border-color:color-mix(in srgb,var(--green) 40%,var(--border));}
+.tag.fail{color:var(--red);border-color:color-mix(in srgb,var(--red) 40%,var(--border));}
+.btn{border:1px solid var(--border);background:var(--bg);color:var(--text-soft);border-radius:8px;
+  font:600 11.5px var(--sans);padding:4px 10px;cursor:pointer;white-space:nowrap;}
+.btn:hover{background:var(--bg-hover);color:var(--text);}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff;}
+.btn.pri:hover{filter:brightness(1.08);color:#fff;}
+.btn.ghost{background:transparent;} .btn.sm{padding:2px 7px;font-size:11px;}
+.btn.warn{background:var(--amber);border-color:var(--amber);color:#fff;}
+
+/* transcript + composer */
+.feed{flex:1;overflow-y:auto;min-height:0;}
+.feed::-webkit-scrollbar{width:10px;}
+.feed::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:8px;border:3px solid var(--bg);}
+.stream{max-width:var(--col);margin:0 auto;padding:18px 22px 8px;}
+.turn{margin-bottom:14px;user-select:text;animation:rise .15s ease;}
+.turn.user{display:flex;justify-content:flex-end;}
+.turn.user .bubble{background:var(--bg-user);border-radius:12px;padding:9px 13px;max-width:78%;
+  white-space:pre-wrap;word-break:break-word;}
+.turn.assistant{line-height:1.65;}
+.turn.system{color:var(--text-dim);font-size:12px;font-family:var(--mono);}
+.tool{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:9px;
+  background:var(--bg-elevated);padding:5px 9px;margin:5px 0;font-size:12.5px;}
+.tool .ico{color:var(--text-dim);} .tool .name{font-weight:600;}
+.tool .arg{font-family:var(--mono);font-size:11.5px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tool .st{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--text-dim);}
+.composer{flex:0 0 auto;padding:7px 22px 13px;}
+.composer .box{border:1px solid var(--border-strong);border-radius:16px;background:var(--bg-elevated);
+  padding:10px 12px 7px;max-width:var(--col);margin:0 auto;}
+.composer .box.focus{border-color:var(--focus-border);box-shadow:0 0 0 3px rgba(47,111,235,.08);}
+.composer textarea{width:100%;border:none;outline:none;resize:none;background:transparent;color:var(--text);
+  font:14px/1.5 var(--sans);min-height:22px;}
+.composer .bar{display:flex;align-items:center;gap:6px;margin-top:6px;color:var(--text-soft);font-size:12.5px;}
+.composer .bar .spacer{flex:1;}
+.chip{display:flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;color:var(--text-soft);cursor:pointer;}
+.chip:hover{background:var(--bg-hover);color:var(--text);}
+.chip.model{color:var(--accent);}
+.chip .caret{font-size:9px;color:var(--text-dim);}
+.send{width:30px;height:30px;border-radius:9px;border:none;background:var(--text);color:var(--bg);
+  display:grid;place-items:center;cursor:pointer;}
+.send svg{width:16px;height:16px;}
+
+/* ===== INGREDIENT 1: agent tiles (each running/recent subagent) ===== */
+.tile{border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);
+  overflow:hidden;display:flex;flex-direction:column;min-height:0;}
+.tile-h{display:flex;align-items:center;gap:7px;padding:5px 9px;background:var(--bg-code);
+  border-bottom:1px solid var(--border);font-size:11.5px;color:var(--text-soft);}
+.tile-h b{color:var(--text);}
+.tile-h .sp{flex:1;}
+.tile-b{flex:1;overflow:auto;min-height:0;}
+.tile-recent{background:var(--bg-chrome);}
+
+/* ===== INGREDIENT 2: progress bar (swimlane style) ===== */
+.pbar{height:4px;border-radius:3px;background:var(--bg-code);overflow:hidden;}
+.pbar i{display:block;height:100%;background:var(--accent);transition:width .25s;}
+.pbar.done i{background:var(--green);}
+.pbar.wait i{background:var(--amber);}
+
+/* ===== grouped agent sections (Current / Paused / Done) ===== */
+.agsec{margin-bottom:16px;}
+.agsec-h{display:flex;align-items:center;gap:7px;font:10px var(--mono);letter-spacing:.08em;
+  text-transform:uppercase;color:var(--text-dim);margin-bottom:7px;}
+.agsec-h .frac{margin-left:auto;letter-spacing:0;}
+.agsec-empty{font-size:11.5px;color:var(--text-dim);font-style:italic;padding:3px 2px;}
+.aggrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px;}
+
+/* ===== INGREDIENT 3: right-rail todo grouped Now/Next/Done ===== */
+.todo-rail{flex:0 0 auto;width:250px;display:flex;flex-direction:column;background:var(--bg-chrome);
+  border-left:1px solid var(--border);animation:slidein .18s ease;}
+.tr-head{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--border);
+  background:var(--bg-elevated);font-size:12px;font-weight:650;}
+.tr-head .frac{margin-left:auto;font-weight:400;}
+.tr-body{flex:1;overflow-y:auto;padding:10px 12px;}
+.tr-group{margin-bottom:14px;}
+.tr-group h5{font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--text-dim);
+  margin-bottom:5px;display:flex;align-items:center;gap:6px;}
+.tr-group h5 .n{margin-left:auto;color:var(--text-dim);}
+.trow{display:flex;align-items:baseline;gap:8px;padding:4px 6px;border-radius:7px;font-size:12.5px;color:var(--text-soft);}
+.trow .k{width:12px;flex:0 0 auto;text-align:center;color:var(--text-dim);}
+.trow .t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.trow.done .t{color:var(--text-dim);text-decoration:line-through;}
+.trow.done .k{color:var(--green);}
+.trow.cur{background:color-mix(in srgb,var(--accent) 8%,transparent);}
+.trow.cur .t{color:var(--text);font-weight:600;}
+.trow.cur .k{color:var(--accent);}
+.tr-empty{font-size:11.5px;color:var(--text-dim);font-style:italic;padding:2px 6px;}
+
+/* ===== INGREDIENT 4: inbox item (status + buttons) ===== */
+.ibx{border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);padding:9px 11px;margin:7px 0;
+  border-left-width:3px;}
+.ibx-h{display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:4px;}
+.ibx-h .sp{flex:1;}
+.ibx-task{font-size:12.5px;color:var(--text-soft);line-height:1.5;}
+.ibx-acts{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;}
+
+/* ===== INGREDIENT 5: orchestrator chat ===== */
+.ochat{display:flex;flex-direction:column;min-height:0;min-width:0;}
+
+/* small helpers */
+.pane{display:flex;flex-direction:column;min-height:0;min-width:0;border:1px solid var(--border);
+  border-radius:10px;background:var(--bg);overflow:hidden;}
+.pane-h{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--border);
+  background:var(--bg-elevated);font-size:11.5px;font-weight:650;color:var(--text-soft);}
+.pane-h .sp{flex:1;}
+.scrollpane{flex:1;overflow-y:auto;min-height:0;}
+
+/* harness */
+.hud{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:90;display:flex;align-items:center;gap:7px;
+  background:rgba(20,20,22,.93);color:#fff;backdrop-filter:blur(14px);border-radius:999px;padding:6px 8px 6px 14px;
+  box-shadow:0 10px 30px -10px rgba(0,0,0,.6);font-size:12px;max-width:calc(100vw - 24px);flex-wrap:wrap;justify-content:center;}
+.hud .name{font-weight:650;} .hud .idx{font-family:var(--mono);font-size:11px;opacity:.55;}
+.hud .sep{width:1px;height:20px;background:rgba(255,255,255,.18);}
+.hud button{border:0;background:transparent;color:#d8d8de;cursor:pointer;font:600 12px var(--sans);padding:5px 9px;border-radius:999px;}
+.hud button:hover{background:rgba(255,255,255,.14);color:#fff;}
+.hud .keys{font-family:var(--mono);font-size:11px;opacity:.5;padding-right:6px;}
+.pbanner{position:fixed;left:12px;bottom:12px;z-index:90;max-width:330px;background:rgba(20,20,22,.9);color:#e8e8ec;
+  backdrop-filter:blur(12px);border-radius:12px;padding:9px 12px;font-size:11.5px;line-height:1.5;box-shadow:0 10px 30px -12px rgba(0,0,0,.6);}
+.pbanner b{display:block;font-size:12.5px;color:#fff;margin-bottom:2px;}
+</style>
+</head>
+<body>
+
+<div class="tabbar">
+  <div class="tab active">
+    <span class="tab-badge">b</span>
+    <span class="tab-title" id="tabTitle">blocks · 10 layouts</span>
+    <span style="margin-left:auto;color:var(--text-dim);font-size:15px;line-height:1;opacity:.7">×</span>
+  </div>
+</div>
+
+<div class="header">
+  <span class="title">blocks</span>
+  <span class="root">~/Projects/blocks</span>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="themeBtn">Dark</button>
+</div>
+
+<div id="stage"></div>
+
+<div class="pbanner" id="banner"><b>—</b><span id="bannerNote"></span></div>
+
+<div class="hud">
+  <span class="idx" id="hudIdx">01</span>
+  <span class="name" id="hudName">—</span>
+  <span class="sep"></span>
+  <button id="prev">‹</button>
+  <button id="next">›</button>
+  <span class="sep"></span>
+  <button id="themeBtn2">Dark</button>
+  <span class="keys">← → · 1–0 · T</span>
+</div>
+
+<script>
+/* ============================================================
+   DATA
+   ============================================================ */
+const TODOS=[
+  {content:'Map the vendored OpenRouter client',status:'completed'},
+  {content:'Add streaming tool-call renderer',status:'in_progress',activeForm:'Rendering streaming tool calls'},
+  {content:'Wire the governor decisions into the UI',status:'pending'},
+  {content:'Persist sessions to disk',status:'pending'},
+  {content:'Ship first signed macOS build',status:'pending'}
+];
+const todoDone=()=>TODOS.filter(t=>t.status==='completed').length;
+const curTodo=()=>TODOS.find(t=>t.status==='in_progress');
+const curLabel=()=>{const c=curTodo();return c?(c.activeForm||c.content):'All tasks complete';};
+const tMark=t=>t.status==='completed'?'✓':t.status==='in_progress'?'▸':'○';
+const tText=t=>t.status==='in_progress'?(t.activeForm||t.content):t.content;
+
+const AGENTS=[
+  {id:'a1',name:'scout',role:'Explorer',status:'done',done:4,total:4,tokens:'12.4k',
+   task:'Find every place the plan bar is rendered and how todos reach the UI.'},
+  {id:'a2',name:'forge',role:'Builder',status:'run',done:2,total:5,tokens:'31.8k',
+   task:'Implement the streaming tool-call renderer and wire tool_call/tool_result events.'},
+  {id:'a3',name:'warden',role:'Verifier',status:'wait',done:0,total:3,tokens:'3.1k',
+   task:'Audit tool calls against the governor rules and flag anything risky.'},
+  {id:'a4',name:'scribe',role:'Docs',status:'idle',done:0,total:2,tokens:'0',
+   task:'Write the operator-mode README section once the renderer lands.'}
+];
+const agentById=id=>AGENTS.find(a=>a.id===id);
+const ST={run:['run','running'],wait:['wait','waiting'],done:['done','done'],idle:['','idle'],paused:['wait','paused']};
+const sTag=s=>(ST[s]||['','idle'])[0], sWord=s=>(ST[s]||['','idle'])[1];
+const dotCls=s=>({run:'run',done:'done',wait:'wait',paused:'wait'}[s]||'idle');
+/* section an agent belongs to in grouped views */
+const sectionOf=s=>({run:'current',wait:'current',idle:'current',paused:'paused',done:'done'}[s]||'current');
+
+const ORCH_FEED=[
+  {kind:'system',text:'orchestrator · session ~/Projects/blocks'},
+  {kind:'user',text:'Refactor the plan bar so it can show what the model is doing, then get it reviewed.'},
+  {kind:'assistant',text:'Splitting into three subagents: one explores the render path, one builds the streaming renderer, one verifies.'},
+  {kind:'assistant',text:'scout is done — renderPlan() in app.js paints the bar, fed by the `todos` event. Handing findings to forge.'}
+];
+let CHAT=ORCH_FEED.slice();
+
+const AGENT_TAIL={
+  a1:[{kind:'assistant',text:'renderPlan() is the entry point. Reporting back.'}],
+  a2:[{kind:'tool',name:'edit',arg:'core/internal/web/app.js',st:'ok'},
+      {kind:'tool',name:'bash',arg:'go test ./internal/...',st:'running'}],
+  a3:[{kind:'assistant',text:'Holding until forge\'s renderer lands.'}],
+  a4:[{kind:'assistant',text:'Queued. Start when forge reports done.'}]
+};
+
+let INBOX=[
+  {id:'r1',agent:'a3',kind:'approval',text:'warden wants to run `go test ./internal/...` — sandboxed, 12s.',act:'Approve'},
+  {id:'r2',agent:'a2',kind:'question',text:'forge: reuse renderTool() for the plan rows, or write a second renderer?',act:'Answer'},
+  {id:'r3',agent:'a4',kind:'blocked',text:'scribe is blocked until forge reports done.',act:'Unblock'},
+  {id:'r4',agent:'a1',kind:'report',text:'scout finished: renderPlan() is the entry point.',act:'Acknowledge'}
+];
+const kindColor=k=>({approval:'var(--amber)',question:'var(--accent)',blocked:'var(--red)',report:'var(--green)'}[k]||'var(--border)');
+
+/* ============================================================
+   HELPERS
+   ============================================================ */
+const $=id=>document.getElementById(id);
+const stage=$('stage');
+const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const short=(s,n)=>{s=String(s);return s.length>n?s.slice(0,n-1)+'…':s;};
+const toolIco=n=>({grep:'⌕',read:'◧',edit:'✎',write:'✎',bash:'⌘',glob:'✦'})[n]||'•';
+
+/* ---------- shared render pieces (the 5 ingredients) ---------- */
+function renderTurn(t){
+  if(t.kind==='system') return `<div class="turn system">${esc(t.text)}</div>`;
+  if(t.kind==='user') return `<div class="turn user"><div class="bubble">${esc(t.text)}</div></div>`;
+  if(t.kind==='assistant') return `<div class="turn assistant">${esc(t.text)}</div>`;
+  if(t.kind==='tool') return `<div class="tool"><span class="ico">${toolIco(t.name)}</span>
+    <span class="name">${esc(t.name)}</span><span class="arg">${esc(t.arg)}</span>
+    <span class="st">${t.st==='running'?'running':t.st}</span></div>`;
+  return '';
+}
+/* 5 · orchestrator chat */
+function orchChat(opts={}){
+  const compact=opts.compact;
+  return `<div class="ochat" style="flex:1">
+    <div class="pane-h" style="border-radius:0"><span class="mini-spin"></span><b>Orchestrator</b>
+      <span class="frac" style="margin-left:6px">coordinating ${AGENTS.length}</span><span class="sp"></span>
+      ${opts.headExtra||''}</div>
+    <div class="feed"><div class="stream" style="max-width:${compact?'none':'var(--col)'}">${CHAT.map(renderTurn).join('')}</div></div>
+    ${composer(opts.ph||'Instruct the orchestrator — it will delegate…')}
+  </div>`;
+}
+function composer(ph,extra){
+  return `<div class="composer" style="padding:7px 18px 12px"><div class="box focus">
+    <textarea rows="1" placeholder="${esc(ph)}"></textarea>
+    <div class="bar"><div class="chip">Normal <span class="caret">▾</span></div>
+      <div class="chip model"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:14px;height:14px"><circle cx="12" cy="12" r="9"/></svg></span>claude-sonnet-4.5 <span class="caret">▾</span></div>
+      <span class="spacer"></span>${extra||''}
+      <button class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+    </div></div></div>`;
+}
+/* 1 · agent tile, with 2 · progress bar inside */
+function agentTile(a,opts={}){
+  const pct=a.total?Math.round(a.done/a.total*100):0;
+  const recent=a.status!=='run';
+  const pauseBtn = a.status==='run'
+    ? `<button class="btn sm" data-pause="${a.id}" title="Pause this subagent">❚❚</button>`
+    : a.status==='paused'
+      ? `<button class="btn sm" data-resume="${a.id}" title="Resume this subagent">▶</button>`
+      : '';
+  return `<div class="tile ${recent?'tile-recent':''}">
+    <div class="tile-h"><span class="dot ${dotCls(a.status)}"></span><b>${esc(a.name)}</b>
+      <span class="tag ${sTag(a.status)}">${sWord(a.status)}</span><span class="sp"></span>
+      <span class="frac">${a.done}/${a.total}</span>
+      ${pauseBtn}
+      ${opts.open?`<button class="btn sm" data-open="${a.id}">Open</button>`:''}</div>
+    <div style="padding:6px 9px 7px">
+      <div class="pbar ${a.status==='done'?'done':(a.status==='wait'||a.status==='paused')?'wait':''}"><i style="width:${pct}%"></i></div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:5px">
+        <span class="frac">${pct}%</span><span class="frac" style="margin-left:auto">${esc(a.tokens)} tok</span></div>
+    </div>
+    ${opts.body?`<div class="tile-b" style="border-top:1px solid var(--border)">${opts.body}</div>`:''}
+  </div>`;
+}
+/* tile tail renderer (recent output) */
+const tileTail=a=>`<div class="stream" style="padding:8px 10px;max-width:none">${(AGENT_TAIL[a.id]||[]).map(renderTurn).join('')}</div>`;
+
+/* grouped sections for the command bridge: Current / Paused / Done */
+function agentSections(groupcls,opts={}){
+  const secs=[
+    {id:'current',label:'Current',dotCls:'run'},
+    {id:'paused',label:'Paused',dotCls:'wait'},
+    {id:'done',label:'Done',dotCls:'done'}
+  ];
+  return secs.map(sec=>{
+    const items=AGENTS.filter(a=>sectionOf(a.status)===sec.id);
+    return `<div class="agsec">
+      <div class="agsec-h"><span class="dot ${sec.dotCls}"></span>${sec.label}
+        <span class="frac">${items.length}</span></div>
+      ${items.length
+        ? `<div class="${groupcls}">${items.map(a=>agentTile(a,Object.assign({body:tileTail(a),open:true},opts))).join('')}</div>`
+        : `<div class="agsec-empty">nothing here</div>`}
+    </div>`;
+  }).join('');
+}
+
+/* 3 · right-rail todo grouped Now / Next / Done */
+function todoRail(){
+  const groups=[['Now',['in_progress'],'run'],['Next',['pending'],''],['Done',['completed'],'done']];
+  return `<aside class="todo-rail">
+    <div class="tr-head"><span class="mini-spin"></span>Todo
+      <span class="frac">${todoDone()}/${TODOS.length}</span></div>
+    <div class="tr-body">
+      ${groups.map(([name,sts,dot])=>{
+        const items=TODOS.filter(t=>sts.includes(t.status));
+        return `<div class="tr-group"><h5><span class="dot ${dot}"></span>${name}<span class="n">${items.length}</span></h5>
+          ${items.map(t=>`<div class="trow ${t.status}"><span class="k">${tMark(t)}</span>
+            <span class="t" title="${esc(tText(t))}">${esc(tText(t))}</span></div>`).join('')
+            ||`<div class="tr-empty">none</div>`}</div>`;
+      }).join('')}
+    </div></aside>`;
+}
+/* 4 · inbox item */
+function inboxItem(it,opts={}){
+  const a=agentById(it.agent);
+  return `<div class="ibx" style="border-left-color:${kindColor(it.kind)}">
+    <div class="ibx-h"><span class="dot ${dotCls(a.status)}"></span><b>${esc(a.name)}</b>
+      <span class="tag" style="color:${kindColor(it.kind)};border-color:${kindColor(it.kind)}">${esc(it.kind)}</span>
+      <span class="sp"></span><span class="frac">${esc(a.role)}</span></div>
+    <div class="ibx-task">${esc(it.text)}</div>
+    <div class="ibx-acts"><button class="btn sm ${it.kind==='approval'?'warn':'pri'}" data-act="${it.id}">${esc(it.act)}</button>
+      <button class="btn sm ghost" data-open="${it.agent}">Open operator</button>
+      ${opts.nodismiss?'':`<button class="btn sm ghost" data-dismiss="${it.id}">Dismiss</button>`}</div></div>`;
+}
+function inboxList(opts={}){
+  return INBOX.map(it=>inboxItem(it,opts)).join('')
+    ||`<div style="padding:26px;text-align:center;color:var(--text-dim);font-style:italic">Inbox zero — nothing needs you</div>`;
+}
+
+/* ============================================================
+   10 LAYOUTS — every one contains all 5 ingredients.
+   ============================================================ */
+const LAYOUTS=[];
+
+/* 1 · Command bridge — chat left, agent sections center, todo right, inbox rail */
+LAYOUTS.push({name:'Command bridge',tag:'three-column',
+  note:'The classic bridge: orchestrator chat on the left, subagents grouped into Current / Paused / Done in the middle, grouped todo on the right, inbox docked beneath the chat.',
+  mount(){
+    stage.innerHTML=`<div class="mode">
+      <div style="flex:0 0 42%;display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--border)">
+        ${orchChat({compact:true})}
+        <div class="pane" style="border:0;border-top:1px solid var(--border);border-radius:0;background:var(--bg-chrome)">
+          <div class="pane-h">Inbox <span class="frac">${INBOX.length} need you</span></div>
+          <div class="scrollpane" style="max-height:200px;padding:8px 12px">${inboxList()}</div>
+        </div>
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg-chrome)">
+        <div class="pane-h" style="background:var(--bg-elevated)">Subagents <span class="frac">${AGENTS.filter(a=>a.status!=='idle').length} active</span></div>
+        <div class="scrollpane" style="padding:12px 12px 4px">
+          ${agentSections('aggrid')}
+        </div>
+      </div>
+      ${todoRail()}</div>`;
+  }});
+
+/* 2 · Ops console — dense tile wall, chat docked bottom */
+LAYOUTS.push({name:'Ops console',tag:'wall',
+  note:'Tile wall first: every agent as a monitoring tile with progress. The orchestrator chat and inbox dock along the bottom as a strip.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div class="pane-h" style="background:var(--bg-elevated);border-bottom:1px solid var(--border)">Console
+        <span class="frac">${AGENTS.length} tiles</span><span class="sp"></span>
+        <span class="tag run">live</span></div>
+      <div class="scrollpane" style="padding:10px;background:var(--bg-chrome)">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:10px">
+          ${AGENTS.map(a=>agentTile(a,{body:tileTail(a),open:true})).join('')}</div></div>
+      <div style="flex:0 0 auto;display:flex;height:240px;border-top:1px solid var(--border)">
+        <div style="flex:1;display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--border)">
+          ${orchChat({compact:true,ph:'Console directive…'})}</div>
+        <div class="pane" style="flex:0 0 300px;border:0;border-radius:0">
+          <div class="pane-h">Inbox <span class="frac">${INBOX.length}</span></div>
+          <div class="scrollpane" style="padding:6px 10px">${inboxList()}</div></div>
+      </div>
+    </div>${todoRail()}</div>`;
+  }});
+
+/* 3 · Focus + periphery — one big active tile, others minimized */
+LAYOUTS.push({name:'Focus + periphery',tag:'hero',
+  note:'A hero tile for the running agent, periphery tiles for the rest. Chat and inbox share a side column; todo stays right.',
+  mount(){
+    const active=AGENTS.find(a=>a.status==='run')||AGENTS[0];
+    const rest=AGENTS.filter(a=>a.id!==active.id);
+    stage.innerHTML=`<div class="mode">
+      <div style="flex:1;display:flex;flex-direction:column;min-width:0;background:var(--bg-chrome)">
+        <div class="pane-h" style="background:var(--bg-elevated)">Focus · ${esc(active.name)} <span class="frac">${active.role}</span></div>
+        <div style="flex:1;min-height:0;padding:10px;overflow-y:auto">
+          <div style="height:100%;min-height:220px;display:flex">${agentTile(active,{body:tileTail(active),open:true})}</div>
+          <div style="margin-top:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px">
+            ${rest.map(a=>agentTile(a,{open:true})).join('')}</div>
+        </div>
+      </div>
+      <div style="flex:0 0 340px;display:flex;flex-direction:column;min-width:0;border-left:1px solid var(--border)">
+        ${orchChat({compact:true})}
+        <div class="pane" style="border:0;border-top:1px solid var(--border);border-radius:0;background:var(--bg-chrome)">
+          <div class="pane-h">Inbox <span class="frac">${INBOX.length}</span></div>
+          <div class="scrollpane" style="max-height:190px;padding:8px 12px">${inboxList()}</div></div>
+      </div>${todoRail()}</div>`;
+  }});
+
+/* 4 · Left rails — agents and inbox on the left, chat wide */
+LAYOUTS.push({name:'Left rails',tag:'left-heavy',
+  note:'Mirror of the usual: agent tiles stack in a left rail, inbox below them, the orchestrator chat takes the wide centre, todo on the right.',
+  mount(){
+    stage.innerHTML=`<div class="mode">
+      <div style="flex:0 0 300px;display:flex;flex-direction:column;min-width:0;background:var(--bg-chrome);border-right:1px solid var(--border)">
+        <div class="pane-h" style="background:var(--bg-elevated)">Agents <span class="frac">${AGENTS.length}</span></div>
+        <div class="scrollpane" style="padding:8px;display:flex;flex-direction:column;gap:8px">
+          ${AGENTS.map(a=>agentTile(a,{body:tileTail(a),open:true})).join('')}</div>
+        <div class="pane-h" style="border-top:1px solid var(--border);background:var(--bg-elevated)">Inbox <span class="frac">${INBOX.length}</span></div>
+        <div class="scrollpane" style="max-height:220px;padding:6px 10px">${inboxList()}</div>
+      </div>
+      ${orchChat({})}
+      ${todoRail()}</div>`;
+  }});
+
+/* 5 · Stacked decks — vertical accordion: tiles / chat / inbox */
+LAYOUTS.push({name:'Stacked decks',tag:'vertical',
+  note:'No sidebars at all: tiles, chat, and inbox stack vertically as decks. The todo is the only right rail, keeping the page single-column.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div style="flex:0 0 auto;padding:10px;background:var(--bg-chrome);border-bottom:1px solid var(--border)">
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:8px">
+          ${AGENTS.map(a=>agentTile(a,{open:true})).join('')}</div></div>
+      <div style="flex:1;min-height:0">${orchChat({compact:true})}</div>
+      <div style="flex:0 0 auto;max-height:200px;overflow-y:auto;padding:8px 14px;background:var(--bg-chrome);border-top:1px solid var(--border)">
+        ${inboxList()}</div>
+    </div>${todoRail()}</div>`;
+  }});
+
+/* 6 · Split screen — chat | inbox side by side, tiles overhead */
+LAYOUTS.push({name:'Split screen',tag:'split',
+  note:'An even split: tiles across the top, then the orchestrator chat and the inbox facing each other at 50/50. Todo right.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div style="flex:0 0 auto;padding:10px;background:var(--bg-chrome);border-bottom:1px solid var(--border)">
+        <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">
+          ${AGENTS.map(a=>agentTile(a,{open:true})).join('')}</div></div>
+      <div style="flex:1;display:flex;min-height:0">
+        <div style="flex:1;display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--border)">
+          ${orchChat({compact:true})}</div>
+        <div class="pane" style="flex:1;border:0;border-radius:0;background:var(--bg-chrome)">
+          <div class="pane-h" style="background:var(--bg-elevated)">Inbox <span class="frac">${INBOX.length} need you</span></div>
+          <div class="scrollpane" style="padding:10px">${inboxList()}</div></div>
+      </div>
+    </div>${todoRail()}</div>`;
+  }});
+
+/* 7 · Dashboard grid — snapping cells, everything a card */
+LAYOUTS.push({name:'Dashboard grid',tag:'grid',
+  note:'Everything is a card in a 12-column dashboard grid: agent cells, an inbox cell, a chat cell, and the todo cell as a grid column.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div style="flex:1;overflow-y:auto;padding:12px;background:var(--bg-chrome)">
+      <div style="display:grid;grid-template-columns:repeat(12,1fr);gap:10px;max-width:1400px;margin:0 auto">
+        ${AGENTS.map(a=>`<div style="grid-column:span 3">${agentTile(a,{open:true})}</div>`).join('')}
+        <div style="grid-column:span 5;display:flex;flex-direction:column;min-height:320px">
+          <div class="pane" style="flex:1"><div class="pane-h"><span class="mini-spin"></span><b>Orchestrator</b><span class="sp"></span><span class="frac">${AGENTS.length}</span></div>
+            <div class="scrollpane"><div class="stream" style="max-width:none;padding:12px 14px">${CHAT.map(renderTurn).join('')}</div></div>
+            ${composer('Instruct…')}</div></div>
+        <div style="grid-column:span 4;display:flex;flex-direction:column;min-height:320px">
+          <div class="pane" style="flex:1"><div class="pane-h">Inbox <span class="frac">${INBOX.length}</span></div>
+            <div class="scrollpane" style="padding:8px 10px">${inboxList()}</div></div></div>
+        <div style="grid-column:span 3">
+          <div class="tile" style="height:100%"><div class="tile-h"><span class="mini-spin"></span><b>Todo</b><span class="sp"></span><span class="frac">${todoDone()}/${TODOS.length}</span></div>
+            <div style="padding:8px 10px">${groupsInner()}</div></div></div>
+      </div></div></div>`;
+  }});
+
+/* 8 · Timeline spine — chronological chat centre, agents+inbox flanking */
+LAYOUTS.push({name:'Timeline spine',tag:'timeline',
+  note:'A chronological spine down the centre; agents pinned left, inbox right, todo far right — reading order matches execution order.',
+  mount(){
+    stage.innerHTML=`<div class="mode">
+      <div style="flex:0 0 220px;display:flex;flex-direction:column;gap:8px;padding:10px;background:var(--bg-chrome);border-right:1px solid var(--border);overflow-y:auto">
+        ${AGENTS.map(a=>agentTile(a,{open:true})).join('')}</div>
+      <div style="flex:1;display:flex;flex-direction:column;min-width:0">${orchChat({compact:true})}</div>
+      <div class="pane" style="flex:0 0 300px;border:0;border-radius:0;background:var(--bg-chrome);border-left:1px solid var(--border)">
+        <div class="pane-h" style="background:var(--bg-elevated)">Inbox <span class="frac">${INBOX.length} need you</span></div>
+        <div class="scrollpane" style="padding:10px">${inboxList()}</div></div>
+      ${todoRail()}</div>`;
+  }});
+
+/* 9 · Cockpit — instruments around a central chat */
+LAYOUTS.push({name:'Cockpit',tag:'radial',
+  note:'Cockpit framing: a compact instrument row of tiles on top, inbox as an instrument band below, chat in the centre, todo right.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div style="flex:0 0 auto;display:flex;gap:8px;padding:8px 10px;background:var(--bg-chrome);border-bottom:1px solid var(--border);overflow-x:auto">
+        ${AGENTS.map(a=>`<div style="flex:1;min-width:190px">${agentTile(a,{open:true})}</div>`).join('')}</div>
+      <div style="flex:1;min-height:0;display:flex">
+        <div style="flex:1;display:flex;flex-direction:column;min-width:0">${orchChat({compact:true})}</div>
+      </div>
+      <div style="flex:0 0 auto;display:flex;gap:10px;padding:8px 10px;background:var(--bg-chrome);border-top:1px solid var(--border);overflow-x:auto">
+        ${INBOX.length?INBOX.map(it=>`<div style="flex:0 0 320px">${inboxItem(it)}</div>`).join(''):'<div style="padding:10px;color:var(--text-dim);font-style:italic">Inbox zero</div>'}
+      </div>
+    </div>${todoRail()}</div>`;
+  }});
+
+/* 10 · Sidecar — narrow tile rail, chat dominant, inbox + todo flanking */
+LAYOUTS.push({name:'Sidecar',tag:'compact',
+  note:'Maximise the conversation: a narrow sidecar rail of compact agent tiles (each with its own progress bar), inbox as a column, slim todo right — chat dominates.',
+  mount(){
+    stage.innerHTML=`<div class="mode">
+      <div style="flex:0 0 200px;display:flex;flex-direction:column;gap:8px;padding:10px;background:var(--bg-chrome);border-right:1px solid var(--border);overflow-y:auto">
+        <div class="pane-h" style="border:none;background:transparent;padding:0 2px 2px">Agents <span class="frac">${AGENTS.length}</span></div>
+        ${AGENTS.map(a=>agentTile(a,{open:true})).join('')}
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;min-width:0">${orchChat({})}</div>
+      <div style="flex:0 0 270px;display:flex;flex-direction:column;min-width:0;border-left:1px solid var(--border);background:var(--bg-chrome)">
+        <div class="pane-h" style="background:var(--bg-elevated)">Inbox <span class="frac">${INBOX.length}</span></div>
+        <div class="scrollpane" style="padding:8px 10px">${inboxList()}</div></div>
+      ${todoRail()}</div>`;
+  }});
+
+/* helper used by the dashboard-grid layout for the todo cell */
+function groupsInner(){
+  const groups=[['Now',['in_progress'],'run'],['Next',['pending'],''],['Done',['completed'],'done']];
+  return groups.map(([name,sts,dot])=>{
+    const items=TODOS.filter(t=>sts.includes(t.status));
+    return `<div class="tr-group"><h5><span class="dot ${dot}"></span>${name}<span class="n">${items.length}</span></h5>
+      ${items.map(t=>`<div class="trow ${t.status}"><span class="k">${tMark(t)}</span><span class="t">${esc(tText(t))}</span></div>`).join('')||`<div class="tr-empty">none</div>`}</div>`;
+  }).join('');
+}
+
+/* ============================================================
+   HARNESS
+   ============================================================ */
+let cur=0;
+function mount(){
+  const p=LAYOUTS[cur];
+  stage.innerHTML='';
+  p.mount();
+  wire();
+  $('hudName').textContent=p.name;
+  $('hudIdx').textContent=String(cur+1).padStart(2,'0');
+  $('banner').querySelector('b').textContent=p.name;
+  $('bannerNote').textContent=p.note;
+  $('tabTitle').textContent='blocks · '+p.name;
+}
+function wire(){
+  stage.querySelectorAll('[data-open]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();
+    // opening an operator session: emphasise the agent's tile tail
+    const id=b.dataset.open; const a=agentById(id);
+    CHAT.push({kind:'assistant',text:`Opened operator for ${a.name} (${a.role}).`}); mount();});
+  stage.querySelectorAll('[data-pause]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();
+    const a=agentById(b.dataset.pause); if(a) a.status='paused'; mount();});
+  stage.querySelectorAll('[data-resume]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();
+    const a=agentById(b.dataset.resume); if(a) a.status='run'; mount();});
+  stage.querySelectorAll('[data-act]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();
+    INBOX=INBOX.filter(i=>i.id!==b.dataset.act); mount();});
+  stage.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();
+    INBOX=INBOX.filter(i=>i.id!==b.dataset.dismiss); mount();});
+  stage.querySelectorAll('textarea').forEach(t=>{
+    t.oninput=()=>{t.style.height='auto';t.style.height=Math.min(140,t.scrollHeight)+'px';};
+    t.onkeydown=(e)=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();
+      const v=(t.value||'').trim(); if(!v)return;
+      CHAT.push({kind:'user',text:v}); CHAT.push({kind:'assistant',text:'Delegating that across the active subagents now.'}); mount();}};
+  });
+}
+$('prev').onclick=()=>{cur=(cur-1+LAYOUTS.length)%LAYOUTS.length;mount();};
+$('next').onclick=()=>{cur=(cur+1)%LAYOUTS.length;mount();};
+function theme(){const dark=document.documentElement.dataset.theme!=='dark';
+  document.documentElement.dataset.theme=dark?'dark':'light';
+  $('themeBtn').textContent=dark?'Light':'Dark';$('themeBtn2').textContent=dark?'Light':'Dark';}
+$('themeBtn').onclick=theme;$('themeBtn2').onclick=theme;
+document.addEventListener('keydown',(e)=>{
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  const t=e.target; if(t&&(t.tagName==='TEXTAREA'||t.tagName==='INPUT'||t.tagName==='SELECT'))return;
+  if(e.key==='ArrowRight')$('next').click();
+  else if(e.key==='ArrowLeft')$('prev').click();
+  else if(e.key.toLowerCase()==='t')theme();
+  else if(e.key>='1'&&e.key<='9'){cur=parseInt(e.key,10)-1;mount();}
+  else if(e.key==='0'){cur=9;mount();}
+});
+mount();
+</script>
+</body>
+</html>

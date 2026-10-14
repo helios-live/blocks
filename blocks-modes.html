@@ -1,0 +1,1119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>blocks · 10 orchestrator + 10 operator paradigms</title>
+<style>
+/* ============================================================
+   VERBATIM app tokens from core/internal/web/style.css
+   ============================================================ */
+:root {
+  --bg:#ffffff; --bg-chrome:#f7f7f8; --bg-elevated:#ffffff; --bg-user:#f0f0f1;
+  --bg-hover:#ececee; --bg-code:#f6f6f7; --border:#e6e6e8; --border-strong:#d8d8db;
+  --text:#1c1c1e; --text-soft:#57575c; --text-dim:#8a8a90;
+  --accent:#2f6feb; --green:#1a7f4b; --red:#c0392b; --amber:#b7791f; --violet:#7c5cff;
+  --mono:ui-monospace,"SF Mono","Menlo","Berkeley Mono",monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;
+  --radius:10px; --col:780px; --scroll-thumb:#d5d5d8; --focus-border:#b9c7e6;
+  color-scheme:light;
+}
+:root[data-theme="dark"] {
+  --bg:#1c1c1e; --bg-chrome:#232326; --bg-elevated:#2a2a2e; --bg-user:#2c2c30;
+  --bg-hover:#333338; --bg-code:#242428; --border:#34343a; --border-strong:#45454c;
+  --text:#ececf0; --text-soft:#b6b6be; --text-dim:#8a8a94;
+  --accent:#5b8def; --green:#4ec282; --red:#ef6a5a; --amber:#e0a84e; --violet:#9b85ff;
+  --scroll-thumb:#3d3d44; --focus-border:#4a5a7a;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--sans);
+  font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+body{display:flex;flex-direction:column;overflow:hidden;user-select:none;}
+
+.tabbar{height:38px;flex:0 0 auto;background:var(--bg-chrome);border-bottom:1px solid var(--border);display:flex;align-items:stretch;}
+.tab{display:flex;align-items:center;gap:7px;padding:0 12px;max-width:340px;min-width:180px;
+  border-right:1px solid var(--border);color:var(--text-dim);font-size:12.5px;}
+.tab.active{background:var(--bg);color:var(--text);}
+.tab .tab-badge{width:15px;height:15px;border-radius:4px;background:linear-gradient(135deg,#6c8cff,#9b6cff);
+  flex:0 0 auto;display:grid;place-items:center;font-size:9px;font-weight:700;color:#fff;}
+.tab .tab-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.header{height:46px;flex:0 0 auto;display:flex;align-items:center;padding:0 18px;
+  border-bottom:1px solid var(--border);gap:10px;}
+.header .title{font-size:13.5px;font-weight:600;}
+.header .root{font-family:var(--mono);font-size:11.5px;color:var(--text-dim);background:var(--bg-code);
+  padding:3px 8px;border-radius:6px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.header .spacer{flex:1;}
+.icon-btn{height:28px;min-width:28px;padding:0 9px;border-radius:7px;border:none;background:transparent;
+  color:var(--text-soft);display:grid;place-items:center;cursor:pointer;font:600 12px var(--sans);}
+.icon-btn:hover{background:var(--bg-hover);color:var(--text);}
+.icon-btn.on{background:var(--bg-hover);color:var(--text);}
+
+@keyframes spin{to{transform:rotate(360deg);}}
+@keyframes pulse{0%,100%{opacity:.45;}50%{opacity:1;}}
+@keyframes rise{from{transform:translateY(5px);opacity:0;}}
+@keyframes slidein{from{transform:translateX(12px);opacity:0;}}
+
+/* mode switch */
+.modeswitch{display:flex;gap:2px;background:var(--bg-code);border:1px solid var(--border);border-radius:9px;padding:2px;}
+.modeswitch button{border:none;background:transparent;color:var(--text-dim);cursor:pointer;
+  font:600 11.5px var(--sans);padding:4px 11px;border-radius:7px;}
+.modeswitch button.on{background:var(--bg-elevated);color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.06);}
+
+#stage{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;}
+.mode{flex:1;min-height:0;display:flex;}
+
+/* atoms */
+.mini-spin{width:11px;height:11px;flex:0 0 auto;border:2px solid var(--border-strong);
+  border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--border-strong);flex:0 0 auto;display:inline-block;}
+.dot.run{background:var(--accent);animation:pulse 1.2s ease-in-out infinite;}
+.dot.done{background:var(--green);} .dot.wait{background:var(--amber);animation:pulse 1.2s ease-in-out infinite;}
+.dot.fail{background:var(--red);}
+.frac{font-family:var(--mono);font-size:11px;color:var(--text-dim);white-space:nowrap;}
+.tag{font-family:var(--mono);font-size:10px;letter-spacing:.05em;text-transform:uppercase;
+  color:var(--text-dim);border:1px solid var(--border);border-radius:5px;padding:1px 5px;white-space:nowrap;}
+.tag.run{color:var(--accent);border-color:color-mix(in srgb,var(--accent) 40%,var(--border));}
+.tag.wait{color:var(--amber);border-color:color-mix(in srgb,var(--amber) 40%,var(--border));}
+.tag.done{color:var(--green);border-color:color-mix(in srgb,var(--green) 40%,var(--border));}
+.tag.fail{color:var(--red);border-color:color-mix(in srgb,var(--red) 40%,var(--border));}
+.tag.violet{color:var(--violet);border-color:color-mix(in srgb,var(--violet) 40%,var(--border));}
+.btn{border:1px solid var(--border);background:var(--bg);color:var(--text-soft);border-radius:8px;
+  font:600 11.5px var(--sans);padding:4px 10px;cursor:pointer;white-space:nowrap;}
+.btn:hover{background:var(--bg-hover);color:var(--text);}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:#fff;}
+.btn.pri:hover{filter:brightness(1.08);color:#fff;}
+.btn.ghost{background:transparent;} .btn.sm{padding:2px 7px;font-size:11px;}
+
+/* transcript */
+.feed{flex:1;overflow-y:auto;min-height:0;}
+.feed::-webkit-scrollbar{width:10px;}
+.feed::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:8px;border:3px solid var(--bg);}
+.stream{max-width:var(--col);margin:0 auto;padding:20px 24px 10px;}
+.turn{margin-bottom:15px;user-select:text;animation:rise .15s ease;}
+.turn.user{display:flex;justify-content:flex-end;}
+.turn.user .bubble{background:var(--bg-user);border-radius:12px;padding:10px 14px;max-width:78%;
+  white-space:pre-wrap;word-break:break-word;}
+.turn.assistant{line-height:1.7;}
+.turn.system{color:var(--text-dim);font-size:12px;font-family:var(--mono);}
+.tool{display:flex;align-items:center;gap:8px;border:1px solid var(--border);border-radius:9px;
+  background:var(--bg-elevated);padding:6px 10px;margin:6px 0;font-size:12.5px;}
+.tool .ico{color:var(--text-dim);}
+.tool .name{font-weight:600;}
+.tool .arg{font-family:var(--mono);font-size:11.5px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.tool .st{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--text-dim);}
+.tool.err{border-color:color-mix(in srgb,var(--red) 45%,var(--border));background:color-mix(in srgb,var(--red) 6%,var(--bg));}
+
+/* composer */
+.composer{flex:0 0 auto;padding:8px 24px 14px;}
+.composer .box{border:1px solid var(--border-strong);border-radius:16px;background:var(--bg-elevated);
+  padding:11px 12px 8px;max-width:var(--col);margin:0 auto;}
+.composer .box.focus{border-color:var(--focus-border);box-shadow:0 0 0 3px rgba(47,111,235,.08);}
+.composer .box.plain{border-radius:10px;}
+.composer textarea{width:100%;border:none;outline:none;resize:none;background:transparent;color:var(--text);
+  font:14px/1.5 var(--sans);min-height:22px;}
+.composer .bar{display:flex;align-items:center;gap:6px;margin-top:7px;color:var(--text-soft);font-size:12.5px;}
+.composer .bar .spacer{flex:1;}
+.chip{display:flex;align-items:center;gap:5px;padding:4px 8px;border-radius:8px;color:var(--text-soft);cursor:pointer;}
+.chip:hover{background:var(--bg-hover);color:var(--text);}
+.chip.model{color:var(--accent);}
+.chip .caret{font-size:9px;color:var(--text-dim);}
+.send{width:30px;height:30px;border-radius:9px;border:none;background:var(--text);color:var(--bg);
+  display:grid;place-items:center;cursor:pointer;}
+.send svg{width:16px;height:16px;}
+
+/* todo/plan widget */
+.planbar{flex:0 0 auto;background:var(--bg-elevated);border-bottom:1px solid var(--border);}
+.planbar.top0{border-top:none;}
+.planbar.bottom{border-bottom:none;border-top:1px solid var(--border);}
+.plan-head{display:flex;align-items:center;gap:9px;padding:7px 24px;cursor:pointer;font-size:12.5px;color:var(--text-soft);}
+.plan-head:hover{background:var(--bg-hover);}
+.plan-head .car{color:var(--text-dim);font-size:10px;transition:transform .15s;}
+.plan-head.open .car{transform:rotate(90deg);}
+.plan-head .cur{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.plan-head .frac{margin-left:auto;}
+.plan-list{max-height:32vh;overflow-y:auto;padding:0 24px 8px;}
+.prow{display:flex;align-items:baseline;gap:9px;padding:3px 0;font-size:13px;color:var(--text-soft);}
+.prow .k{width:13px;flex:0 0 auto;text-align:center;color:var(--text-dim);}
+.prow.done .t{color:var(--text-dim);text-decoration:line-through;}
+.prow.done .k{color:var(--green);}
+.prow.cur .t{color:var(--text);font-weight:600;}
+.prow.cur .k{color:var(--accent);}
+.plan-rail{height:3px;background:var(--bg-code);overflow:hidden;}
+.plan-rail i{display:block;height:100%;background:var(--accent);transition:width .25s;}
+
+/* right panel (RP) */
+.rp{flex:0 0 auto;width:290px;display:flex;flex-direction:column;background:var(--bg-chrome);
+  border-left:1px solid var(--border);animation:slidein .18s ease;}
+.rp-tabs{display:flex;align-items:center;gap:2px;padding:5px 6px;border-bottom:1px solid var(--border);background:var(--bg-elevated);}
+.rp-tab{padding:4px 9px;border-radius:7px;font-size:11.5px;color:var(--text-dim);cursor:pointer;}
+.rp-tab:hover{background:var(--bg-hover);color:var(--text);}
+.rp-tab.active{background:var(--bg-code);color:var(--text);font-weight:600;}
+.rp-tabs .spacer{flex:1;}
+.rp-body{flex:1;overflow-y:auto;padding:10px 12px;font-size:12.5px;}
+.rp-file{display:flex;align-items:center;gap:8px;padding:5px 7px;border-radius:7px;font-size:12px;color:var(--text-soft);}
+.rp-file:hover{background:var(--bg-hover);}
+.rp-file .meta{margin-left:auto;font-family:var(--mono);font-size:10.5px;}
+.rp-file .add{color:var(--green);} .rp-file .del{color:var(--red);}
+.rp-diff{font-family:var(--mono);font-size:11px;line-height:1.65;background:var(--bg-code);
+  border:1px solid var(--border);border-radius:8px;padding:8px 10px;white-space:pre;overflow-x:auto;}
+.rp-diff .a{color:var(--green);} .rp-diff .d{color:var(--red);} .rp-diff .h{color:var(--text-dim);}
+.rp-log{font-family:var(--mono);font-size:11px;line-height:1.8;color:var(--text-soft);}
+.rp-log .ok{color:var(--green);}
+.rp-note{font-size:12px;color:var(--text-soft);line-height:1.55;}
+
+/* generic card shell for agents */
+.agent-card{border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);padding:8px 9px;}
+.agent-card.sel{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 5%,var(--bg-elevated));}
+.agent-card.focus{border-color:var(--violet);background:color-mix(in srgb,var(--violet) 7%,var(--bg-elevated));}
+.ac-top{display:flex;align-items:center;gap:7px;margin-bottom:4px;}
+.ac-name{font-size:12.5px;font-weight:650;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ac-top .tag{margin-left:auto;}
+.ac-task{font-size:11.5px;color:var(--text-soft);line-height:1.45;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+.ac-foot{display:flex;align-items:center;gap:8px;margin-top:6px;}
+.ac-bar{flex:1;height:3px;border-radius:3px;background:var(--bg-code);overflow:hidden;}
+.ac-bar i{display:block;height:100%;background:var(--accent);}
+.ac-actions{display:flex;gap:4px;margin-top:7px;}
+.ac-actions .btn{flex:1;text-align:center;}
+
+/* center column header */
+.center-head{flex:0 0 auto;display:flex;align-items:center;gap:9px;padding:8px 18px;
+  border-bottom:1px solid var(--border);background:var(--bg-elevated);font-size:12.5px;}
+.center-head .cur{font-weight:600;}
+.center-head .spacer{flex:1;}
+
+/* focus banner */
+.focus-banner{flex:0 0 auto;display:flex;align-items:center;gap:9px;padding:7px 18px;
+  background:color-mix(in srgb,var(--violet) 10%,var(--bg));
+  border-bottom:1px solid color-mix(in srgb,var(--violet) 30%,var(--border));font-size:12px;}
+.focus-banner .lbl{font-weight:650;color:var(--text);}
+.focus-banner .spacer{flex:1;}
+
+/* delegation card */
+.deleg{border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);padding:9px 11px;margin:6px 0;}
+.deleg .d-top{display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:5px;}
+.deleg .d-top .spacer{flex:1;}
+.deleg .d-task{font-size:12.5px;color:var(--text-soft);line-height:1.5;}
+.deleg .d-pills{display:flex;flex-wrap:wrap;gap:5px;margin-top:7px;}
+
+.center{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;}
+
+/* ---- orchestrator-specific atoms (used by several paradigms) ---- */
+.roster{flex:0 0 auto;width:250px;display:flex;flex-direction:column;background:var(--bg-chrome);border-right:1px solid var(--border);}
+.roster-head{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--border);
+  font-size:12px;font-weight:650;background:var(--bg-elevated);}
+.roster-head .n{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--text-dim);font-weight:400;}
+.roster-list{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:6px;}
+.hot{outline:1px dashed var(--accent);outline-offset:-3px;}
+
+/* ---- operator-specific atoms ---- */
+.op-tile{border:1px solid var(--border);border-radius:10px;background:var(--bg-elevated);overflow:hidden;display:flex;flex-direction:column;min-height:0;}
+.op-tile-h{display:flex;align-items:center;gap:6px;padding:5px 9px;background:var(--bg-code);border-bottom:1px solid var(--border);font-size:11.5px;color:var(--text-soft);}
+.op-tile-h .sp{flex:1;}
+.op-tile-h .x{cursor:pointer;color:var(--text-dim);} .op-tile-h .x:hover{color:var(--red);}
+.op-tile-b{flex:1;overflow:auto;min-height:0;}
+
+/* harness */
+.hud{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:90;display:flex;align-items:center;gap:7px;
+  background:rgba(20,20,22,.93);color:#fff;backdrop-filter:blur(14px);border-radius:999px;padding:6px 8px 6px 14px;
+  box-shadow:0 10px 30px -10px rgba(0,0,0,.6);font-size:12px;max-width:calc(100vw - 24px);flex-wrap:wrap;justify-content:center;}
+.hud .name{font-weight:650;}
+.hud .idx{font-family:var(--mono);font-size:11px;opacity:.55;}
+.hud .sep{width:1px;height:20px;background:rgba(255,255,255,.18);}
+.hud button{border:0;background:transparent;color:#d8d8de;cursor:pointer;font:600 12px var(--sans);padding:5px 9px;border-radius:999px;}
+.hud button:hover{background:rgba(255,255,255,.14);color:#fff;}
+.hud button.on{background:rgba(255,255,255,.2);color:#fff;}
+.hud .keys{font-family:var(--mono);font-size:11px;opacity:.5;padding-right:6px;}
+.pbanner{position:fixed;left:12px;bottom:12px;z-index:90;max-width:330px;background:rgba(20,20,22,.9);color:#e8e8ec;
+  backdrop-filter:blur(12px);border-radius:12px;padding:9px 12px;font-size:11.5px;line-height:1.5;box-shadow:0 10px 30px -12px rgba(0,0,0,.6);}
+.pbanner b{display:block;font-size:12.5px;color:#fff;margin-bottom:2px;}
+</style>
+</head>
+<body>
+
+<div class="tabbar">
+  <div class="tab active">
+    <span class="tab-badge">b</span>
+    <span class="tab-title" id="tabTitle">blocks · orchestrator</span>
+    <span style="margin-left:auto;color:var(--text-dim);font-size:15px;line-height:1;opacity:.7">×</span>
+  </div>
+</div>
+
+<div class="header">
+  <span class="title">blocks</span>
+  <span class="root">~/Projects/blocks</span>
+  <div class="modeswitch" id="modeSwitch">
+    <button data-mode="orch" class="on">Orchestrator</button>
+    <button data-mode="oper">Operator</button>
+  </div>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="rpBtn">RP</button>
+  <button class="icon-btn" id="resetBtn">Reset</button>
+  <button class="icon-btn" id="themeBtn">Dark</button>
+</div>
+
+<div id="stage"></div>
+
+<div class="pbanner" id="banner"><b>Roster + Feed</b><span id="bannerNote"></span></div>
+
+<div class="hud">
+  <span class="idx" id="hudIdx">01</span>
+  <span class="name" id="hudName">Roster + Feed</span>
+  <span class="sep"></span>
+  <button id="prev">‹</button>
+  <button id="next">›</button>
+  <span class="sep"></span>
+  <button id="themeBtn2">Dark</button>
+  <span class="keys">← → · 1–0 · M · P · T</span>
+</div>
+
+<script>
+/* ============================================================
+   SHARED DATA MODEL
+   ============================================================ */
+let MODE='orch';
+let RP_OPEN=false, RP_TAB='files';
+let FOCUS=null;          // subagent id when operator mode is drilled into one
+let SELECTED='a2';
+
+const TODOS=[
+  {content:'Map the vendored OpenRouter client',status:'completed'},
+  {content:'Add streaming tool-call renderer',status:'in_progress',activeForm:'Rendering streaming tool calls'},
+  {content:'Wire the governor decisions into the UI',status:'pending'},
+  {content:'Persist sessions to disk',status:'pending'},
+  {content:'Ship first signed macOS build',status:'pending'}
+];
+const todoDone=()=>TODOS.filter(t=>t.status==='completed').length;
+const todoPct=()=>Math.round(todoDone()/TODOS.length*100);
+const curTodo=()=>TODOS.find(t=>t.status==='in_progress');
+const curLabel=()=>{const c=curTodo();return c?(c.activeForm||c.content):'All tasks complete';};
+const todoMark=t=>t.status==='completed'?'✓':t.status==='in_progress'?'▸':'○';
+const todoText=t=>t.status==='in_progress'?(t.activeForm||t.content):t.content;
+
+const AGENTS=[
+  {id:'a1',name:'scout',role:'Explorer',task:'Find every place the plan bar is rendered and how todos reach the UI.',
+   status:'done',done:4,total:4,tokens:'12.4k',dep:'—',lane:'done'},
+  {id:'a2',name:'forge',role:'Builder',task:'Implement the streaming tool-call renderer and wire tool_call/tool_result events.',
+   status:'run',done:2,total:5,tokens:'31.8k',dep:'scout',lane:'do'},
+  {id:'a3',name:'warden',role:'Verifier',task:'Audit tool calls against the governor rules and flag anything risky.',
+   status:'wait',done:0,total:3,tokens:'3.1k',dep:'forge',lane:'review'},
+  {id:'a4',name:'scribe',role:'Docs',task:'Write the operator-mode README section once the renderer lands.',
+   status:'idle',done:0,total:2,tokens:'0',dep:'warden',lane:'later'}
+];
+const agentById=id=>AGENTS.find(a=>a.id===id);
+const ST={run:['run','running'],wait:['wait','waiting'],done:['done','done'],idle:['','idle'],fail:['fail','failed']};
+const statusTag=s=>(ST[s]||['','idle'])[0];
+const statusWord=s=>(ST[s]||['','idle'])[1];
+const dotCls=s=>({run:'run',done:'done',wait:'wait',fail:'fail'}[s]||'');
+
+let ORCH_FEED=[
+  {kind:'system',text:'orchestrator · session ~/Projects/blocks'},
+  {kind:'user',text:'Refactor the plan bar so it can show what the model is doing, then get it reviewed.'},
+  {kind:'assistant',text:'Splitting this into three subagents: one explores the render path, one builds the streaming renderer, one verifies. I coordinate and report back.'},
+  {kind:'deleg',agent:'a1',text:'Find every place the plan bar is rendered and how todos reach the UI.',pills:['read','grep','glob']},
+  {kind:'deleg',agent:'a2',text:'Implement the streaming tool-call renderer and wire tool_call/tool_result events.',pills:['edit','write','bash']},
+  {kind:'assistant',text:'scout is done — renderPlan() in app.js paints the bar, fed by the `todos` event. Handing the findings to forge.'}
+];
+let OPER_FEED=[
+  {kind:'system',text:'operator · single session ~/Projects/blocks'},
+  {kind:'user',text:'Show the todo list above the composer and keep notes on the right.'},
+  {kind:'assistant',text:'Done — the todo is pinned above the composer.'}
+];
+const AGENT_FEEDS={
+  a1:[{kind:'system',text:'operator · scout (Explorer) · delegated by orchestrator'},
+      {kind:'user',text:'Find every place the plan bar is rendered and how todos reach the UI.'},
+      {kind:'assistant',text:'Reading app.js first — renderPlan() looks like the entry point.'},
+      {kind:'tool',name:'grep',arg:'renderPlan\\(',st:'ok'},
+      {kind:'tool',name:'read',arg:'core/internal/web/app.js',st:'ok'},
+      {kind:'assistant',text:'Found it: renderPlan() paints #planBar; the `todos` event carries {content,status,activeForm}. Reporting back.'}],
+  a2:[{kind:'system',text:'operator · forge (Builder) · delegated by orchestrator'},
+      {kind:'user',text:'Implement the streaming tool-call renderer and wire tool_call/tool_result events.'},
+      {kind:'assistant',text:'Scaffolding a tool run that groups calls into pills, then closes the run on the next token.'},
+      {kind:'tool',name:'edit',arg:'core/internal/web/app.js',st:'ok'},
+      {kind:'tool',name:'bash',arg:'go test ./internal/...',st:'running'},
+      {kind:'assistant',text:'Renderer is in. Waiting on the test run before I mark the todo complete.'}],
+  a3:[{kind:'system',text:'operator · warden (Verifier) · delegated by orchestrator'},
+      {kind:'user',text:'Audit tool calls against the governor rules and flag anything risky.'},
+      {kind:'assistant',text:'Holding until forge\'s renderer lands, then I re-run the audit against the diff.'}],
+  a4:[{kind:'system',text:'operator · scribe (Docs) · delegated by orchestrator'},
+      {kind:'user',text:'Write the operator-mode README section once the renderer lands.'},
+      {kind:'assistant',text:'Queued. I start once forge reports done.'}]
+};
+let OP_TODO_POS='top', OP_TODO_OPEN=true, ORCH_TODO_OPEN=true;
+
+const RP={
+  files:[{path:'core/internal/web/app.js',a:34,d:6},{path:'core/internal/web/style.css',a:52,d:0},
+         {path:'core/internal/server/events.go',a:3,d:1},{path:'core/internal/session/session.go',a:9,d:2}],
+  diff:[{t:'h',v:'@@ renderPlan() @@'},{t:'d',v:'- bar.innerHTML = head + rows;'},
+        {t:'a',v:'+ bar.innerHTML = renderPlanHead(t) + renderPlanRows(t);'},
+        {t:'a',v:'+ bar.classList.toggle("open", todos.length > 0);'}],
+  log:[{t:'go test ./internal/...',ok:'ok'},{t:'gofmt -l .',ok:'clean'},
+       {t:'git status --short',ok:'4 files'},{t:'git diff --stat',ok:'+98 −9'}],
+  notes:'Orchestrator delegates; operator executes. The todo is optional in operator mode.'
+};
+
+/* ============================================================
+   HELPERS
+   ============================================================ */
+const $=id=>document.getElementById(id);
+const stage=$('stage');
+const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const short=(s,n)=>{s=String(s);return s.length>n?s.slice(0,n-1)+'…':s;};
+
+/* shared render pieces (reused across paradigms) */
+function renderTodoBar(pos,open,cls){
+  const head=`<div class="plan-head ${open?'open':''}" data-todo-toggle>
+      <span class="car">▸</span>
+      ${curTodo()?'<span class="mini-spin"></span>':'<span class="dot done"></span>'}
+      <span class="cur">${esc(curLabel())}</span>
+      <span class="frac">${todoDone()}/${TODOS.length}</span></div>`;
+  if(!open) return `<div class="planbar ${pos==='bottom'?'bottom':''} ${cls||''}">${head}<div class="plan-rail"><i style="width:${todoPct()}%"></i></div></div>`;
+  const rows=TODOS.map(t=>`<div class="prow ${t.status}"><span class="k">${todoMark(t)}</span><span class="t">${esc(todoText(t))}</span></div>`).join('');
+  return `<div class="planbar ${pos==='bottom'?'bottom':''} ${cls||''}">${head}<div class="plan-list">${rows}</div></div>`;
+}
+function renderTurn(t){
+  if(t.kind==='system') return `<div class="turn system">${esc(t.text)}</div>`;
+  if(t.kind==='user') return `<div class="turn user"><div class="bubble">${esc(t.text)}</div></div>`;
+  if(t.kind==='assistant') return `<div class="turn assistant">${esc(t.text)}</div>`;
+  if(t.kind==='tool'){
+    const err=t.st==='err';
+    return `<div class="tool ${err?'err':''}"><span class="ico">${({grep:'⌕',read:'◧',edit:'✎',write:'✎',bash:'⌘',glob:'✦'})[t.name]||'•'}</span>
+      <span class="name">${esc(t.name)}</span><span class="arg">${esc(t.arg)}</span>
+      <span class="st">${t.st==='running'?'running':t.st}</span></div>`;
+  }
+  if(t.kind==='deleg'){
+    const a=agentById(t.agent);
+    return `<div class="deleg"><div class="d-top"><span class="dot ${dotCls(a.status)}"></span>
+      <span style="font-weight:650">Delegated → ${esc(a.name)}</span><span class="tag ${statusTag(a.status)}">${statusWord(a.status)}</span>
+      <span class="spacer"></span><button class="btn sm ghost" data-open="${a.id}">Open operator</button></div>
+      <div class="d-task">${esc(t.text)}</div>
+      <div class="d-pills">${(t.pills||[]).map(p=>`<span class="tag">${esc(p)}</span>`).join('')}</div></div>`;
+  }
+  return '';
+}
+function renderRP(){
+  if(!RP_OPEN) return '';
+  const tab=(id,label)=>`<div class="rp-tab ${RP_TAB===id?'active':''}" data-rp="${id}">${label}</div>`;
+  let body='';
+  if(RP_TAB==='files') body=RP.files.map(f=>`<div class="rp-file">✎<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.path)}</span>
+      <span class="meta"><span class="add">+${f.a}</span> <span class="del">−${f.d}</span></span></div>`).join('');
+  else if(RP_TAB==='diff') body=`<div class="rp-diff">${RP.diff.map(l=>`<span class="${l.t}">${esc(l.v)}</span>`).join('\n')}</div>`;
+  else if(RP_TAB==='log') body=`<div class="rp-log">${RP.log.map(l=>`$ ${esc(l.t)}<span class="ok"> ${esc(l.ok)}</span>`).join('<br>')}</div>`;
+  else body=`<div class="rp-note">${esc(RP.notes)}</div>`;
+  return `<aside class="rp"><div class="rp-tabs">${tab('files','Files')}${tab('diff','Diff')}${tab('log','Log')}${tab('notes','Notes')}
+    <span class="spacer"></span><span class="rp-tab" data-rp-close>✕</span></div>
+    <div class="rp-body">${body}</div></aside>`;
+}
+function renderComposer(ph,extra,plain){
+  return `<div class="composer"><div class="box ${plain?'plain':'focus'}">
+    <textarea rows="1" placeholder="${esc(ph)}"></textarea>
+    <div class="bar"><div class="chip">Normal <span class="caret">▾</span></div>
+      <div class="chip model"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" style="width:14px;height:14px"><circle cx="12" cy="12" r="9"/></svg></span>claude-sonnet-4.5 <span class="caret">▾</span></div>
+      <span class="spacer"></span>${extra||''}
+      <button class="send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+    </div></div></div>`;
+}
+function agentCard(a,extraCls){
+  const pct=a.total?Math.round(a.done/a.total*100):0;
+  const sel=a.id===SELECTED?'sel':'';
+  return `<div class="agent-card ${sel} ${extraCls||''}" data-agent="${a.id}">
+    <div class="ac-top"><span class="dot ${dotCls(a.status)}"></span><span class="ac-name">${esc(a.name)}</span>
+      <span class="tag ${statusTag(a.status)}">${statusWord(a.status)}</span></div>
+    <div class="ac-task">${esc(a.task)}</div>
+    <div class="ac-foot"><span class="ac-bar"><i style="width:${pct}%"></i></span>
+      <span class="frac">${a.done}/${a.total}</span><span class="frac">${esc(a.tokens)}</span></div>
+    <div class="ac-actions"><button class="btn sm" data-open="${a.id}">Open operator</button>
+      <button class="btn sm ghost" data-nudge="${a.id}">Nudge</button></div></div>`;
+}
+
+/* ============================================================
+   ORCHESTRATOR PARADIGMS (10)
+   Each: {name, tag, note, mount()}  — must show subagents, allow
+   opening a single operator for one, and carry a todo + RP.
+   ============================================================ */
+const ORCH=[];
+
+/* 1 · Roster + Feed — left rail list, center coordination feed */
+ORCH.push({name:'Roster + Feed',tag:'rail',
+  note:'Left rail of subagent cards, center coordination feed. The baseline: results stream in beside the roster you command.',
+  mount(){
+    stage.innerHTML=`<div class="mode">
+      <div class="roster"><div class="roster-head">Subagents
+        <span class="n">${AGENTS.length} · ${AGENTS.filter(a=>a.status==='run'||a.status==='wait').length} active</span></div>
+        <div class="roster-list">${AGENTS.map(a=>agentCard(a)).join('')}</div></div>
+      <div class="center">
+        <div class="center-head"><span class="mini-spin"></span><span class="cur">Orchestrator</span>
+          <span class="frac">coordinating ${AGENTS.length} subagents</span><span class="spacer"></span><span class="tag">plan</span></div>
+        ${renderTodoBar('top',ORCH_TODO_OPEN)}
+        <div class="feed"><div class="stream">${ORCH_FEED.map(renderTurn).join('')}</div></div>
+        ${renderComposer('Instruct the orchestrator — it will delegate…','<div class="chip" id="delegBtn">＋ Delegate</div>')}
+      </div>${renderRP()}</div>`;
+  }});
+
+/* 2 · Swimlanes — kanban columns by agent status */
+ORCH.push({name:'Swimlanes',tag:'kanban',
+  note:'Subagents grouped into lanes by state (Queued / Working / Verifying / Done). The orchestrator is the board, not a feed.',
+  mount(){
+    const lanes=[{id:'do',t:'Working'},{id:'review',t:'Verifying'},{id:'later',t:'Queued'},{id:'done',t:'Done'}];
+    stage.innerHTML=`<div class="mode">
+      <div class="center">
+        <div class="center-head"><span class="mini-spin"></span><span class="cur">Orchestrator · board</span>
+          <span class="frac">${AGENTS.length} subagents</span><span class="spacer"></span>
+          <button class="btn sm" id="delegBtn">＋ Delegate</button></div>
+        ${renderTodoBar('top',ORCH_TODO_OPEN)}
+        <div style="flex:1;display:flex;gap:10px;overflow-x:auto;padding:12px;background:var(--bg-chrome)">
+          ${lanes.map(l=>{
+            const items=AGENTS.filter(a=>a.lane===l.id);
+            return `<div style="flex:0 0 250px;display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--border);border-radius:10px;overflow:hidden">
+              <div style="display:flex;gap:7px;padding:7px 10px;border-bottom:1px solid var(--border);font-size:12px;font-weight:600;background:var(--bg-elevated)">
+                ${l.t}<span style="margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--text-dim)">${items.length}</span></div>
+              <div style="flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px">
+                ${items.map(a=>agentCard(a)).join('')||'<div style="font-size:11.5px;color:var(--text-dim);text-align:center;padding:14px">empty</div>'}</div></div>`;
+          }).join('')}
+        </div>
+        ${renderComposer('Board directive…','')}
+      </div>${renderRP()}</div>`;
+  }});
+
+/* 3 · Graph — dependency DAG of subagents */
+ORCH.push({name:'Graph',tag:'dag',
+  note:'A dependency graph: orchestrator at the root, subagents as edges. Shows hand-off order rather than insertion order.',
+  mount(){
+    const W=760,H=380;
+    const pos={orch:{x:60,y:180},a1:{x:300,y:60},a2:{x:300,y:180},a3:{x:300,y:300},a4:{x:540,y:300}};
+    const edge=(a,b)=>`<line x1="${pos[a].x+120}" y1="${pos[a].y}" x2="${pos[b].x}" y2="${pos[b].y}" stroke="var(--border-strong)" stroke-width="1.5" marker-end="url(#ar)"/>`;
+    stage.innerHTML=`<div class="mode">
+      <div class="center">
+        <div class="center-head"><span class="mini-spin"></span><span class="cur">Orchestrator · graph</span>
+          <span class="frac">${AGENTS.length} nodes</span><span class="spacer"></span>
+          <button class="btn sm" id="delegBtn">＋ Delegate</button></div>
+        ${renderTodoBar('top',ORCH_TODO_OPEN)}
+        <div style="flex:1;overflow:auto;padding:14px;background-image:radial-gradient(circle,var(--border-strong) 1px,transparent 1px);background-size:22px 22px">
+          <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+            <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto">
+              <path d="M0,0 L7,3 L0,6 z" fill="var(--border-strong)"/></marker></defs>
+            ${edge('orch','a1')}${edge('orch','a2')}${edge('orch','a3')}${edge('a3','a4')}
+            <g><rect x="60" y="160" rx="10" width="120" height="40" fill="var(--bg-elevated)" stroke="var(--accent)"/>
+              <text x="120" y="184" text-anchor="middle" font-size="12" fill="var(--text)">orchestrator</text></g>
+            ${AGENTS.map(a=>{const p=pos[a.id];const col=a.status==='run'?'var(--accent)':a.status==='done'?'var(--green)':a.status==='wait'?'var(--amber)':'var(--border-strong)';
+              return `<g class="gnode" data-agent="${a.id}" style="cursor:pointer">
+                <rect x="${p.x}" y="${p.y-20}" rx="10" width="120" height="40" fill="var(--bg-elevated)" stroke="${col}"/>
+                <circle cx="${p.x+12}" cy="${p.y}" r="4" fill="${col}"/>
+                <text x="${p.x+30}" y="${p.y+4}" font-size="12" fill="var(--text)">${esc(a.name)}</text></g>`;}).join('')}
+          </svg>
+        </div>
+        ${renderComposer('Dispatch a node…','<div class="chip" id="delegBtn2">＋ Delegate</div>')}
+      </div>${renderRP()}</div>`;
+    stage.querySelectorAll('.gnode').forEach(g=>g.onclick=()=>openOperator(g.dataset.agent));
+  }});
+
+/* 4 · Console — grid of live agent tiles */
+ORCH.push({name:'Console',tag:'grid',
+  note:'A monitoring grid: every subagent is a live tile with its own tail. Best when you watch more than you steer.',
+  mount(){
+    stage.innerHTML=`<div class="mode">
+      <div class="center">
+        <div class="center-head"><span class="mini-spin"></span><span class="cur">Orchestrator · console</span>
+          <span class="frac">${AGENTS.length} tiles</span><span class="spacer"></span>
+          <button class="btn sm" id="delegBtn">＋ Delegate</button></div>
+        ${renderTodoBar('top',ORCH_TODO_OPEN)}
+        <div style="flex:1;overflow-y:auto;padding:12px;background:var(--bg-chrome)">
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px">
+            ${AGENTS.map(a=>`<div class="op-tile">
+              <div class="op-tile-h"><span class="dot ${dotCls(a.status)}"></span><b>${esc(a.name)}</b>
+                <span class="tag ${statusTag(a.status)}">${statusWord(a.status)}</span><span class="sp"></span>
+                <span class="frac">${a.done}/${a.total}</span>
+                <button class="btn sm" data-open="${a.id}">Open</button></div>
+              <div class="op-tile-b"><div class="stream" style="padding:10px 12px">
+                ${(AGENT_FEEDS[a.id]||[]).slice(-3).map(renderTurn).join('')}</div></div></div>`).join('')}
+          </div>
+        </div>
+        ${renderComposer('Console command…','')}
+      </div>${renderRP()}</div>`;
+  }});
+
+/* 5 · Timeline — chronological delegations */
+ORCH.push({name:'Timeline',tag:'time',
+  note:'A single chronological spine: your asks, delegations, and returns merged by time. Answers "what happened, in order?".',
+  mount(){
+    const ev=[
+      {t:'00:00',case:'user',who:'you',text:'Refactor the plan bar, then get it reviewed.'},
+      {t:'00:02',case:'orch',who:'orchestrator',text:'Splitting into scout / forge / warden.'},
+      {t:'00:03',case:'deleg',who:'→ scout',text:'Find every place the plan bar is rendered.',agent:'a1'},
+      {t:'00:41',case:'return',who:'scout',text:'renderPlan() in app.js, fed by `todos`. Done.',agent:'a1'},
+      {t:'00:42',case:'deleg',who:'→ forge',text:'Implement the streaming tool-call renderer.',agent:'a2'},
+      {t:'02:10',case:'orch',who:'orchestrator',text:'forge is running tests; warden queued to verify.'}
+    ];
+    const col=c=>c==='deleg'?'var(--accent)':c==='return'?'var(--green)':c==='user'?'var(--text-dim)':'var(--violet)';
+    stage.innerHTML=`<div class="mode">
+      <div class="center">
+        <div class="center-head"><span class="cur">Orchestrator · timeline</span><span class="spacer"></span>
+          <button class="btn sm" id="delegBtn">＋ Delegate</button></div>
+        ${renderTodoBar('top',ORCH_TODO_OPEN)}
+        <div class="feed"><div class="stream" style="max-width:760px">
+          ${ev.map((e,i)=>`<div style="display:flex;gap:12px">
+            <div style="flex:0 0 44px;text-align:right;font-family:var(--mono);font-size:10.5px;color:var(--text-dim);padding-top:3px">${e.t}</div>
+            <div style="flex:0 0 14px;display:flex;flex-direction:column;align-items:center">
+              <span style="width:9px;height:9px;border-radius:50%;background:${col(e)};margin-top:5px"></span>
+              ${i<ev.length-1?'<span style="flex:1;width:1.5px;background:var(--border);min-height:26px"></span>':''}</div>
+            <div style="flex:1;padding-bottom:14px">
+              <div style="font-size:11px;font-family:var(--mono);color:var(--text-dim)">${esc(e.who)}</div>
+              <div style="font-size:13px;color:var(--text-soft);line-height:1.5">${esc(e.text)}</div>
+              ${e.agent?`<button class="btn sm ghost" style="margin-top:5px" data-open="${e.agent}">Open operator →</button>`:''}</div>
+          </div>`).join('')}
+        </div></div>
+        ${renderComposer('Add to the timeline…','')}
+      </div>${renderRP()}</div>`;
+  }});
+
+/* 6 · Tree — orchestrator → subagents → subtasks */
+ORCH.push({name:'Tree',tag:'hierarchy',
+  note:'A collapsible tree of orchestrator → subagents → their own steps. Makes the delegation hierarchy explicit.',
+  mount(){
+    let open={orch:true,a1:true,a2:true,a3:false,a4:false};
+    const sub={a1:['grep the render path','read app.js','report findings'],a2:['scaffold tool-run pills','wire tool_result','close on next token','run tests'],
+      a3:['diff the renderer','check governor rules'],a4:['draft README section']};
+    function draws(){
+      const node=(id,name,role,st,d,kids)=>{const o=open[id];
+        return `<div style="margin-left:${d*18}px;padding:5px 0">
+          <div style="display:flex;align-items:center;gap:7px;font-size:12.5px">
+            ${kids?`<span class="tw" data-t="${id}" style="cursor:pointer;color:var(--text-dim);font-size:10px;width:10px">${o?'▾':'▸'}</span>`:'<span style="width:10px"></span>'}
+            <span class="dot ${dotCls(st)}"></span>
+            <span style="font-weight:${d===0?'650':'400'};color:${d===0?'var(--text)':'var(--text-soft)'}">${esc(name)}</span>
+            ${role?`<span class="frac">${esc(role)}</span>`:''}
+            <span class="tag ${statusTag(st)}">${statusWord(st)}</span>
+            ${d>0?`<button class="btn sm ghost" data-open="${id}">Open operator</button>`:''}</div>
+          ${o&&kids?kids.join(''):''}</div>`;
+      };
+      const rows=AGENTS.map(a=>node(a.id,a.name,a.role,a.status,1,
+        open[a.id]? (sub[a.id]||[]).map(s=>`<div style="margin-left:46px;padding:2px 0;font-size:12px;color:var(--text-dim)">· ${esc(s)}</div>`) : []
+      ));
+      return node('orch','orchestrator','','run',0,rows);
+    }
+    stage.innerHTML=`<div class="mode">
+      <div class="center">
+        <div class="center-head"><span class="mini-spin"></span><span class="cur">Orchestrator · tree</span><span class="spacer"></span>
+          <button class="btn sm" id="delegBtn">＋ Delegate</button></div>
+        ${renderTodoBar('top',ORCH_TODO_OPEN)}
+        <div class="feed"><div class="stream" style="max-width:720px">
+          <div id="treebody">${draws()}</div>
+        </div></div>
+        ${renderComposer('Direct a node…','')}
+      </div>${renderRP()}</div>`;
+    function bindTree(){
+      stage.querySelectorAll('.tw').forEach(b=>b.onclick=(e)=>{
+        e.stopPropagation();
+        open[b.dataset.t]=!open[b.dataset.t];
+        stage.querySelector('#treebody').innerHTML=draws();
+        bindTree();
+      });
+      stage.querySelectorAll('#treebody [data-open]').forEach(b=>b.onclick=(e)=>{
+        e.stopPropagation(); openOperator(b.dataset.open);
+      });
+    }
+    bindTree();
+  }});
+
+/* 7 · Command palette — summon subagents / open operator */
+ORCH.push({name:'Command palette',tag:'palette',
+  note:'Keyboard-first: a palette lists every subagent and action. Nothing is laid out until you summon it.',
+  mount(){
+    const actions=[
+      {label:'Open operator · forge',act:()=>openOperator('a2'),hint:'Builder'},
+      {label:'Open operator · scout',act:()=>openOperator('a1'),hint:'Explorer'},
+      {label:'Open operator · warden',act:()=>openOperator('a3'),hint:'Verifier'},
+      {label:'Delegate new work',act:()=>{ORCH_FEED.push({kind:'deleg',agent:'a4',text:'New work item delegated.',pills:['task']});render();},hint:'action'},
+      {label:'Nudge forge',act:()=>{ORCH_FEED.push({kind:'assistant',text:'Nudged forge.'});render();},hint:'action'},
+      {label:'Toggle right panel',act:()=>{RP_OPEN=!RP_OPEN;render();},hint:'layout'}
+    ];
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="feed" style="background:rgba(20,20,22,.28)"><div class="stream" style="max-width:640px">
+        <div style="background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:14px;overflow:hidden;box-shadow:0 30px 70px -30px rgba(0,0,0,.7)">
+          <input id="palIn" style="width:100%;border:none;border-bottom:1px solid var(--border);padding:13px 16px;font:14px var(--sans);background:transparent;color:var(--text);outline:none" placeholder="Subagent, action, or widget… (↑↓ then ⏎)">
+          <div id="palList" style="max-height:320px;overflow-y:auto;padding:6px"></div>
+        </div>
+        <div class="center-head" style="border:none;background:transparent;padding-left:0"><span class="mini-spin"></span>
+          <span class="cur">Orchestrator</span><span class="frac">${AGENTS.filter(a=>a.status!=='idle').length} subagents active</span></div>
+      </div></div>
+      ${renderComposer('Or just type an instruction…','')}
+    </div>${renderRP()}</div>`;
+    let q='',sel=0;
+    function list(){return actions.filter(a=>a.label.toLowerCase().includes(q.toLowerCase()));}
+    function drawList(){
+      const items=list();
+      stage.querySelector('#palList').innerHTML=items.map((a,i)=>`<div class="palrow" data-i="${i}"
+        style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;font-size:13px;cursor:pointer;background:${i===sel?'var(--bg-hover)':'transparent'}">
+        <span style="width:22px;height:22px;border-radius:6px;background:var(--bg-code);display:grid;place-items:center;color:var(--accent);font-size:12px">›</span>
+        <span>${esc(a.label)}</span><span style="margin-left:auto;font-size:11px;color:var(--text-dim)">${esc(a.hint)}</span></div>`).join('')
+        ||'<div style="padding:12px;color:var(--text-dim);font-style:italic;font-size:12px">No match</div>';
+      stage.querySelectorAll('.palrow').forEach(r=>r.onclick=()=>{items[+r.dataset.i].act();});
+    }
+    const inp=stage.querySelector('#palIn');
+    inp.oninput=()=>{q=inp.value;sel=0;drawList();};
+    inp.onkeydown=(e)=>{const items=list();
+      if(e.key==='ArrowDown'){sel=Math.min(items.length-1,sel+1);drawList();e.preventDefault();}
+      else if(e.key==='ArrowUp'){sel=Math.max(0,sel-1);drawList();e.preventDefault();}
+      else if(e.key==='Enter'){if(items[sel])items[sel].act();}};
+    drawList(); inp.focus();
+  }});
+
+/* 8 · Map — spatial canvas with connection lines */
+ORCH.push({name:'Map',tag:'canvas',
+  note:'A freeform map: drag subagent nodes around a canvas, orchestration lines stay attached. Spatial memory beats list order.',
+  mount(){
+    let nodes=[{id:'a1',x:40,y:40},{id:'a2',x:300,y:60},{id:'a3',x:170,y:220},{id:'a4',x:440,y:200}];
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="center-head"><span class="cur">Orchestrator · map</span><span class="spacer"></span>
+        <button class="btn sm" id="delegBtn">＋ Delegate</button></div>
+      ${renderTodoBar('top',ORCH_TODO_OPEN)}
+      <div style="flex:1;position:relative;overflow:hidden;background-image:radial-gradient(circle,var(--border-strong) 1px,transparent 1px);background-size:22px 22px" id="mapc">
+        <svg id="mapsvg" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></svg>
+        ${nodes.map(n=>{const a=agentById(n.id);return `<div class="mnode" data-id="${n.id}"
+          style="position:absolute;left:${n.x}px;top:${n.y}px;width:170px;cursor:move">
+          ${agentCard(a)}</div>`;}).join('')}
+      </div>
+      ${renderComposer('Spatial directive…','')}
+    </div>${renderRP()}</div>`;
+    function lines(){
+      const s=stage.querySelector('#mapsvg'); if(!s)return;
+      const links=[['a1','a2'],['a2','a3'],['a3','a4']];
+      s.innerHTML=links.map(([x,y])=>{const nx=nodes.find(n=>n.id===x),ny=nodes.find(n=>n.id===y);
+        return `<line x1="${nx.x+85}" y1="${nx.y+30}" x2="${ny.x+85}" y2="${ny.y+30}" stroke="var(--accent)" stroke-width="1.5" opacity=".5"/>`;}).join('');
+    }
+    stage.querySelectorAll('.mnode').forEach(el=>{
+      const id=el.dataset.id;
+      el.onmousedown=(e)=>{ if(e.target.closest('button'))return;
+        const n=nodes.find(x=>x.id===id); const sx=e.clientX,sy=e.clientY,ox=n.x,oy=n.y;
+        const mv=ev=>{n.x=Math.max(0,ox+ev.clientX-sx);n.y=Math.max(0,oy+ev.clientY-sy);el.style.left=n.x+'px';el.style.top=n.y+'px';lines();};
+        const up=()=>{document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);};
+        document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);e.preventDefault();};
+    });
+    lines();
+  }});
+
+/* 9 · Inbox / Triage — agent requests needing a decision */
+ORCH.push({name:'Inbox',tag:'triage',
+  note:'Inverts control: instead of pushing work, you triage what subagents ask for. An approval/attention queue.',
+  mount(){
+    let items=[
+      {id:'r1',agent:'a3',kind:'approval',text:'warden wants to run `go test ./internal/...` — sandboxed, 12s.',act:'Approve'},
+      {id:'r2',agent:'a2',kind:'question',text:'forge: reuse renderTool() for the plan rows, or write a second renderer?',act:'Answer'},
+      {id:'r3',agent:'a4',kind:'blocked',text:'scribe is blocked until forge reports done.',act:'Unblock'},
+      {id:'r4',agent:'a1',kind:'report',text:'scout finished: renderPlan() is the entry point.',act:'Acknowledge'}
+    ];
+    function draw(){
+      stage.innerHTML=`<div class="mode"><div class="center">
+        <div class="center-head"><span class="cur">Orchestrator · inbox</span>
+          <span class="frac">${items.length} items need you</span><span class="spacer"></span>
+          <button class="btn sm" id="delegBtn">＋ Delegate</button></div>
+        ${renderTodoBar('top',ORCH_TODO_OPEN)}
+        <div class="feed"><div class="stream" style="max-width:720px">
+          ${items.map(it=>{const a=agentById(it.agent);
+            const col=it.kind==='approval'?'var(--amber)':it.kind==='blocked'?'var(--red)':it.kind==='question'?'var(--accent)':'var(--green)';
+            return `<div class="deleg" style="border-left:3px solid ${col}">
+              <div class="d-top"><span class="dot ${dotCls(a.status)}"></span><b>${esc(a.name)}</b>
+                <span class="tag" style="color:${col}">${esc(it.kind)}</span><span class="spacer"></span>
+                <span class="frac">${esc(a.role)}</span></div>
+              <div class="d-task">${esc(it.text)}</div>
+              <div class="d-pills"><button class="btn sm pri" data-act="${it.id}">${esc(it.act)}</button>
+                <button class="btn sm ghost" data-open="${it.agent}">Open operator</button>
+                <button class="btn sm ghost" data-dismiss="${it.id}">Dismiss</button></div></div>`;}).join('')
+            ||'<div style="padding:30px;text-align:center;color:var(--text-dim);font-style:italic">Inbox zero — nothing needs you</div>'}
+        </div></div>
+        ${renderComposer('Reply across the fleet…','')}
+      </div>${renderRP()}</div>`;
+      stage.querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>{items=items.filter(i=>i.id!==b.dataset.act);draw();});
+      stage.querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=()=>{items=items.filter(i=>i.id!==b.dataset.dismiss);draw();});
+      stage.querySelectorAll('[data-open]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();openOperator(b.dataset.open);});
+    }
+    draw();
+  }});
+
+/* 10 · Tiled panes — each subagent a pane, tmux-style */
+ORCH.push({name:'Tiled panes',tag:'panes',
+  note:'Every subagent owns a pane in a tiling layout. The orchestrator bar sits above; any pane can be promoted to operator.',
+  mount(){
+    let maximized=null;
+    function draw(){
+      const shown=maximized?AGENTS.filter(a=>a.id===maximized):AGENTS;
+      stage.innerHTML=`<div class="mode"><div class="center">
+        <div class="center-head"><span class="mini-spin"></span><span class="cur">Orchestrator · panes</span>
+          <span class="frac">${AGENTS.length} panes</span><span class="spacer"></span>
+          ${maximized?`<button class="btn sm" id="unmax">Restore all</button>`:''}
+          <button class="btn sm" id="delegBtn">＋ Delegate</button></div>
+        ${renderTodoBar('top',ORCH_TODO_OPEN)}
+        <div style="flex:1;display:grid;grid-template-columns:${maximized?'1fr':'1fr 1fr'};grid-template-rows:${maximized?'1fr':'1fr 1fr'};gap:4px;padding:4px;background:var(--border)">
+          ${shown.map(a=>`<div class="op-tile">
+            <div class="op-tile-h"><span class="dot ${dotCls(a.status)}"></span><b>${esc(a.name)}</b>
+              <span class="tag ${statusTag(a.status)}">${statusWord(a.status)}</span><span class="sp"></span>
+              <span class="frac">${a.done}/${a.total}</span>
+              <button class="btn sm" data-max="${a.id}">${maximized?'⤡':'⤢'}</button>
+              <button class="btn sm" data-open="${a.id}">Open</button></div>
+            <div class="op-tile-b"><div class="stream" style="padding:10px 12px">${(AGENT_FEEDS[a.id]||[]).map(renderTurn).join('')}</div></div></div>`).join('')}
+        </div>
+        ${renderComposer('Broadcast to all panes…','')}
+      </div>${renderRP()}</div>`;
+      stage.querySelectorAll('[data-max]').forEach(b=>b.onclick=()=>{maximized=maximized?null:b.dataset.max;draw();});
+      stage.querySelector('#unmax')&&(stage.querySelector('#unmax').onclick=()=>{maximized=null;draw();});
+      stage.querySelectorAll('[data-open]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();openOperator(b.dataset.open);});
+    }
+    draw();
+  }});
+
+/* ============================================================
+   OPERATOR PARADIGMS (10)
+   Each: {name, tag, note, mount()} — one chat flow, optional todo.
+   ============================================================ */
+const OPER=[];
+
+/* 1 · Classic — chat with todo pinned on top */
+OPER.push({name:'Classic',tag:'top-todo',
+  note:'The straightforward operator: one chat, todo pinned above the composer. Todo can be collapsed but not moved.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+        <span class="tag">single session</span><span class="spacer"></span></div>
+      ${renderTodoBar('top',OP_TODO_OPEN)}
+      <div class="feed"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+      ${renderComposer('Ask anything, / for commands, @ for context…','')}
+    </div>${renderRP()}</div>`;
+  }});
+
+/* 2 · Minimal — no todo header, just a slim progress line */
+OPER.push({name:'Minimal',tag:'slim',
+  note:'The leanest operator: no todo list at all, only a 3px progress line under the header. Zero chrome until you need it.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+        <span class="frac">${curTodo()?esc(short(curLabel(),40)):'done'}</span><span class="spacer"></span>
+        <span class="frac">${todoDone()}/${TODOS.length}</span></div>
+      <div class="plan-rail"><i style="width:${todoPct()}%"></i></div>
+      <div class="feed"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+      ${renderComposer('Ask anything…','')}
+    </div>${renderRP()}</div>`;
+  }});
+
+/* 3 · Right rail todo — todo lives in the right panel */
+OPER.push({name:'Right-rail todo',tag:'side-todo',
+  note:'The todo is not a top bar at all — it rides in a right rail alongside the chat, leaving the vertical axis free.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+        <span class="tag">todo on the right</span><span class="spacer"></span></div>
+      <div class="feed"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+      ${renderComposer('Ask anything…','')}
+    </div>
+    <aside class="rp" style="width:280px">
+      <div class="rp-tabs"><div class="rp-tab active">Todo</div><div class="rp-tab">Notes</div>
+        <span class="spacer"></span><span class="frac">${todoDone()}/${TODOS.length}</span></div>
+      <div class="rp-body" style="padding:6px 8px">
+        ${TODOS.map(t=>`<div class="prow ${t.status}" style="font-size:12.5px"><span class="k">${todoMark(t)}</span>
+          <span class="t" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(todoText(t))}</span></div>`).join('')}
+      </div></aside></div>`;
+  }});
+
+/* 4 · Bottom sheet — collapsible todo below the composer */
+OPER.push({name:'Bottom sheet',tag:'sheet',
+  note:'Phone-style: a collapsible sheet at the very bottom. The chat gets full height and the todo slides up when wanted.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+        <span class="spacer"></span><span class="frac">${todoDone()}/${TODOS.length}</span></div>
+      <div class="feed"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+      ${renderComposer('Ask anything…','<div class="chip" id="sheetBtn">Todo ▴</div>')}
+      <div id="sheet"></div>
+    </div>${renderRP()}</div>`;
+    let open=false;
+    function drawSheet(){
+      stage.querySelector('#sheet').innerHTML = open?`
+        <div style="border-top:1px solid var(--border);background:var(--bg-elevated);max-height:38vh;overflow-y:auto">
+          <div style="padding:8px 24px 6px;font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--text-dim)">todo</div>
+          <div style="padding:0 24px 12px">
+            ${TODOS.map(t=>`<div class="prow ${t.status}"><span class="k">${todoMark(t)}</span><span class="t">${esc(todoText(t))}</span></div>`).join('')}
+          </div></div>`:'';
+    }
+    drawSheet();
+    stage.querySelector('#sheetBtn').onclick=()=>{open=!open;
+      stage.querySelector('#sheetBtn').textContent=open?'Todo ▾':'Todo ▴';drawSheet();};
+  }});
+
+/* 5 · Inline blocks — todo items inline in the transcript */
+OPER.push({name:'Inline',tag:'inline',
+  note:'The todo is not a widget beside the chat — its items are interleaved into the transcript where the work happened.',
+  mount(){
+    const feed=[
+      {kind:'system',text:'operator · single session'},
+      {kind:'user',text:'Show the todo inline as we go.'},
+      {kind:'assistant',text:'Starting with the first item.'},
+      {kind:'todo',idx:0},{kind:'todo',idx:1},
+      {kind:'tool',name:'edit',arg:'core/internal/web/app.js',st:'ok'},
+      {kind:'assistant',text:'Renderer is written; tests next.'},
+      {kind:'todo',idx:2},{kind:'todo',idx:3},{kind:'todo',idx:4}
+    ];
+    function rt(t){
+      if(t.kind!=='todo') return renderTurn(t);
+      const todo=TODOS[t.idx];
+      return `<div class="prow ${todo.status}" style="border-left:2px solid ${todo.status==='in_progress'?'var(--accent)':todo.status==='completed'?'var(--green)':'var(--border)'};padding-left:10px;margin:6px 0">
+        <span class="k">${todoMark(todo)}</span><span class="t" style="font-size:13px">${esc(todoText(todo))}</span></div>`;
+    }
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+        <span class="tag">todo inline</span><span class="spacer"></span><span class="frac">${todoDone()}/${TODOS.length}</span></div>
+      <div class="feed"><div class="stream">${feed.map(rt).join('')}</div></div>
+      ${renderComposer('Ask anything…','')}
+    </div>${renderRP()}</div>`;
+  }});
+
+/* 6 · HUD — floating draggable todo overlay */
+OPER.push({name:'HUD',tag:'float',
+  note:'A floating, draggable todo card over the transcript — summonable and dismissible. Frees both layout axes entirely.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+        <span class="spacer"></span><button class="btn sm" id="hudBtn">◐ Todo</button>
+        <button class="btn sm" id="hudBtn2">Clear</button></div>
+      <div style="flex:1;position:relative;min-height:0">
+        <div class="feed" style="height:100%"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+        <div id="hudbox" style="position:absolute;right:16px;top:16px;width:250px"></div>
+      </div>
+      ${renderComposer('Ask anything…','')}
+    </div>${renderRP()}</div>`;
+    let pos={right:16,top:16};
+    function drawHud(){
+      const box=stage.querySelector('#hudbox');
+      box.innerHTML=`<div style="border:1px solid var(--border-strong);border-radius:12px;background:var(--bg-elevated);box-shadow:0 14px 34px -20px rgba(0,0,0,.55);overflow:hidden;cursor:move" id="hudCard">
+        <div style="display:flex;gap:7px;padding:6px 10px;background:var(--bg-chrome);border-bottom:1px solid var(--border);font-size:11.5px;color:var(--text-soft)">
+          <span class="mini-spin"></span><b>Todo</b><span style="margin-left:auto" class="frac">${todoDone()}/${TODOS.length}</span>
+          <span id="hudHide" style="cursor:pointer;color:var(--text-dim)">✕</span></div>
+        <div style="padding:6px 0 8px">${TODOS.map(t=>`<div class="prow ${t.status}" style="font-size:12.5px;padding:2px 12px">
+          <span class="k">${todoMark(t)}</span><span class="t">${esc(short(todoText(t),30))}</span></div>`).join('')}</div>
+      </div>`;
+      const card=stage.querySelector('#hudCard');
+      stage.querySelector('#hudHide').onclick=(e)=>{e.stopPropagation();box.innerHTML='';};
+      card.onmousedown=(e)=>{ if(e.target.id==='hudHide')return;
+        const sx=e.clientX,sy=e.clientY;const rect=card.getBoundingClientRect();
+        const mv=ev=>{const nr=rect.right-ev.clientX-16, nt=rect.top-ev.clientY-16;
+          pos.right=Math.max(0,nr);pos.top=Math.max(0,nt);
+          box.style.right=pos.right+'px';box.style.top=pos.top+'px';};
+        const up=()=>{document.removeEventListener('mousemove',mv);document.removeEventListener('mouseup',up);};
+        document.addEventListener('mousemove',mv);document.addEventListener('mouseup',up);e.preventDefault();};
+    }
+    drawHud();
+    stage.querySelector('#hudBtn').onclick=()=>{stage.querySelector('#hudbox').innerHTML='';drawHud();};
+    stage.querySelector('#hudBtn2').onclick=()=>{stage.querySelector('#hudbox').innerHTML='';};
+  }});
+
+/* 7 · Left sidebar — todo as a collapsible left sidebar */
+OPER.push({name:'Left sidebar',tag:'sidebar',
+  note:'The todo as a left sidebar with sections (Now / Next / Done). Suits long plans that need grouping more than a flat list.',
+  mount(){
+    const groups=[['Now',['in_progress']],['Next',['pending']],['Done',['completed']]];
+    stage.innerHTML=`<div class="mode">
+      <aside style="flex:0 0 240px;display:flex;flex-direction:column;background:var(--bg-chrome);border-right:1px solid var(--border)">
+        <div style="display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--border);background:var(--bg-elevated)">
+          <span class="mini-spin"></span><b style="font-size:12px">Todo</b>
+          <span class="frac" style="margin-left:auto">${todoDone()}/${TODOS.length}</span></div>
+        <div style="flex:1;overflow-y:auto;padding:8px 10px">
+          ${groups.map(([name,sts],gi)=>`<div style="margin-bottom:12px">
+            <div style="font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--text-dim);margin-bottom:5px">${name} · ${TODOS.filter(t=>sts.includes(t.status)).length}</div>
+            ${TODOS.filter(t=>sts.includes(t.status)).map(t=>`<div class="prow ${t.status}" style="font-size:12.5px;padding:3px 4px;border-radius:6px">
+              <span class="k">${todoMark(t)}</span><span class="t" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(short(todoText(t),26))}</span></div>`).join('')
+              ||`<div style="font-size:11.5px;color:var(--text-dim);font-style:italic;padding:2px 4px">none</div>`}</div>`).join('')}
+        </div></aside>
+      <div class="center">
+        <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+          <span class="tag">sidebar todo</span><span class="spacer"></span></div>
+        <div class="feed"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+        ${renderComposer('Ask anything…','')}
+      </div>${renderRP()}</div>`;
+  }});
+
+/* 8 · Zen — todo hidden; summoned as a full-screen overlay */
+OPER.push({name:'Zen',tag:'hidden',
+  note:'No todo visible by default — the chat is the whole interface. A key or button reveals the plan as a full-screen overlay.',
+  mount(){
+    let unveil=false;
+    function draw(){
+      stage.innerHTML=`<div class="mode"><div class="center" style="position:relative">
+        <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+          <span class="tag">zen</span><span class="spacer"></span>
+          <button class="btn sm" id="zenBtn">Reveal todo</button></div>
+        <div class="feed"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+        ${renderComposer('Ask anything…','')}
+        ${unveil?`<div style="position:absolute;inset:0;background:rgba(20,20,22,.4);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;z-index:5" id="zenOverlay">
+          <div style="width:440px;max-height:70%;overflow-y:auto;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:14px;box-shadow:0 30px 70px -30px rgba(0,0,0,.7);padding:16px 18px">
+            <div style="display:flex;align-items:center;gap:8px;margin-bottom:10px"><span class="mini-spin"></span>
+              <b>Plan</b><span class="frac" style="margin-left:auto">${todoDone()}/${TODOS.length}</span></div>
+            ${TODOS.map(t=>`<div class="prow ${t.status}" style="font-size:13px;padding:4px 0"><span class="k">${todoMark(t)}</span><span class="t">${esc(todoText(t))}</span></div>`).join('')}
+          </div></div>`:''}
+      </div>${renderRP()}</div>`;
+      const zb=stage.querySelector('#zenBtn');
+      if(zb) zb.onclick=()=>{unveil=true;draw();};
+      const ov=stage.querySelector('#zenOverlay');
+      if(ov) ov.onclick=(e)=>{if(e.target.id==='zenOverlay'){unveil=false;draw();}};
+    }
+    draw();
+  }});
+
+/* 9 · Split — chat and todo side by side, both full height */
+OPER.push({name:'Split',tag:'split',
+  note:'A literal split: chat on the left, todo board on the right, each full height and independently scrollable.',
+  mount(){
+    stage.innerHTML=`<div class="mode"><div class="center" style="flex-direction:row">
+      <div style="flex:1;display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--border)">
+        <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span><span class="spacer"></span></div>
+        <div class="feed"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+        ${renderComposer('Ask anything…','')}
+      </div>
+      <div style="flex:0 0 44%;display:flex;flex-direction:column;min-width:0;background:var(--bg-chrome)">
+        <div class="center-head"><span class="mini-spin"></span><span class="cur">Plan</span>
+          <span class="frac" style="margin-left:auto">${todoDone()}/${TODOS.length}</span></div>
+        <div class="plan-rail"><i style="width:${todoPct()}%"></i></div>
+        <div style="flex:1;overflow-y:auto;padding:10px 14px">
+          ${TODOS.map((t,i)=>`<div class="prow ${t.status}" style="padding:5px 0;border-bottom:1px solid var(--border)">
+            <span class="k">${todoMark(t)}</span><span class="t" style="font-size:13px">${esc(todoText(t))}</span>
+            <span class="frac" style="margin-left:auto">${String(i+1).padStart(2,'0')}</span></div>`).join('')}
+        </div></div>
+    </div>${renderRP()}</div>`;
+  }});
+
+/* 10 · Stepper — horizontal step strip above the composer */
+OPER.push({name:'Stepper',tag:'steps',
+  note:'The plan as a horizontal numbered stepper above the composer — progression, not a stacked list. Best for short plans.',
+  mount(){
+    const step=TODOS.map((t,i)=>`
+      <div style="flex:1;min-width:0;position:relative;padding:0 8px">
+        <div style="display:grid;place-items:center;width:20px;height:20px;border-radius:50%;margin-bottom:5px;
+          font:700 10px var(--mono);color:${t.status==='completed'?'#fff':t.status==='in_progress'?'#fff':'var(--text-dim)'};
+          background:${t.status==='completed'?'var(--green)':t.status==='in_progress'?'var(--accent)':'var(--bg)'};
+          border:1.6px solid ${t.status==='completed'?'var(--green)':t.status==='in_progress'?'var(--accent)':'var(--border-strong)'}">
+          ${t.status==='completed'?'✓':i+1}</div>
+        <div style="font-size:11px;line-height:1.35;color:${t.status==='in_progress'?'var(--text)':'var(--text-soft)'};
+          font-weight:${t.status==='in_progress'?'600':'400'};white-space:nowrap;overflow:hidden;text-overflow:ellipsis">
+          ${esc(short(todoText(t),18))}</div>
+      </div>`).join('');
+    stage.innerHTML=`<div class="mode"><div class="center">
+      <div class="center-head"><span class="dot run"></span><span class="cur">Operator</span>
+        <span class="tag">stepper</span><span class="spacer"></span>
+        <span class="frac">step ${Math.min(todoDone()+1,TODOS.length)} of ${TODOS.length}</span></div>
+      <div class="feed"><div class="stream">${OPER_FEED.map(renderTurn).join('')}</div></div>
+      <div style="flex:0 0 auto;border-top:1px solid var(--border);background:var(--bg-elevated);padding:10px 24px 4px">
+        <div style="display:flex;max-width:var(--col);margin:0 auto">${step}</div>
+        <div class="plan-rail" style="max-width:var(--col);margin:8px auto 0;border-radius:3px"><i style="width:${todoPct()}%"></i></div>
+      </div>
+      ${renderComposer('Ask anything…','')}
+    </div>${renderRP()}</div>`;
+  }});
+
+/* ============================================================
+   HARNESS — two-level: mode + paradigm index
+   ============================================================ */
+const SETS={orch:ORCH,oper:OPER};
+let idx={orch:0,oper:0};
+
+function wireInteractions(){
+  stage.querySelectorAll('[data-todo-toggle]').forEach(el=>el.onclick=()=>{
+    if(MODE==='orch'){ORCH_TODO_OPEN=!ORCH_TODO_OPEN;}else{OP_TODO_OPEN=!OP_TODO_OPEN;}
+    render();
+  });
+  stage.querySelectorAll('[data-rp]').forEach(el=>el.onclick=()=>{RP_TAB=el.dataset.rp;render();});
+  stage.querySelectorAll('[data-rp-close]').forEach(el=>el.onclick=()=>{RP_OPEN=false;render();});
+  stage.querySelectorAll('[data-open]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();openOperator(b.dataset.open);});
+  stage.querySelectorAll('[data-nudge]').forEach(b=>b.onclick=(e)=>{e.stopPropagation();
+    const a=agentById(b.dataset.nudge);ORCH_FEED.push({kind:'assistant',text:`Nudged ${a.name} to report progress.`});render();});
+  stage.querySelectorAll('[data-agent]').forEach(el=>el.onclick=(e)=>{
+    if(e.target.closest('button'))return; SELECTED=el.dataset.agent; render();});
+  const db=stage.querySelector('#delegBtn');
+  if(db) db.onclick=()=>{const idle=AGENTS.find(a=>a.status==='idle')||AGENTS[0];
+    ORCH_FEED.push({kind:'deleg',agent:idle.id,text:'New work item delegated from the orchestrator.',pills:['task']});render();};
+  stage.querySelectorAll('textarea').forEach(t=>{
+    t.oninput=()=>{t.style.height='auto';t.style.height=Math.min(160,t.scrollHeight)+'px';};
+    t.onkeydown=(e)=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendFrom(t);}};
+  });
+}
+function sendFrom(t){
+  const text=(t.value||'').trim(); if(!text)return;
+  if(MODE==='orch'){ORCH_FEED.push({kind:'user',text});ORCH_FEED.push({kind:'assistant',text:'Delegating that across the active subagents now.'});}
+  else if(FOCUS){AGENT_FEEDS[FOCUS].push({kind:'user',text});AGENT_FEEDS[FOCUS].push({kind:'assistant',text:'On it.'});}
+  else {OPER_FEED.push({kind:'user',text});OPER_FEED.push({kind:'assistant',text:'On it.'});}
+  render();
+}
+function mount(){
+  const list=SETS[MODE];
+  const p=list[idx[MODE]];
+  stage.innerHTML='';
+  p.mount();
+  wireInteractions();
+  $('hudName').textContent=p.name;
+  $('hudIdx').textContent=String(idx[MODE]+1).padStart(2,'0');
+  $('banner').querySelector('b').textContent=p.name;
+  $('bannerNote').textContent=p.note;
+  $('tabTitle').textContent='blocks · '+(MODE==='orch'?'orchestrator · ':'operator · ')+p.name;
+}
+function render(){ mount(); }
+function switchMode(m){
+  MODE=m; if(m==='orch')FOCUS=null;
+  document.querySelectorAll('#modeSwitch button').forEach(b=>b.classList.toggle('on',b.dataset.mode===m));
+  mount();
+}
+function openOperator(id){
+  FOCUS=id; MODE='oper';
+  OP_TODO_POS='top'; OP_TODO_OPEN=true;
+  document.querySelectorAll('#modeSwitch button').forEach(b=>b.classList.toggle('on',b.dataset.mode==='oper'));
+  // operator paradigms are about single sessions; open the Classic one for focus
+  idx.oper=0;
+  stage.innerHTML='';
+  renderFocused();
+  $('hudName').textContent='operator · '+agentById(id).name;
+  $('hudIdx').textContent='—';
+  $('banner').querySelector('b').textContent='Operator · '+agentById(id).name;
+  $('bannerNote').textContent='Single operator opened for this subagent from the orchestrator.';
+  $('tabTitle').textContent='blocks · operator · '+agentById(id).name;
+}
+function renderFocused(){
+  const a=agentById(FOCUS);
+  stage.innerHTML=`<div class="mode"><div class="center">
+    <div class="focus-banner"><span class="dot run"></span><span class="lbl">Operator mode opened for ${esc(a.name)}</span>
+      <span class="frac">${esc(a.role)} · ${a.done}/${a.total}</span><span class="spacer"></span>
+      <button class="btn ghost" id="backBtn">← Back to orchestrator</button></div>
+    ${renderTodoBar('top',OP_TODO_OPEN)}
+    <div class="feed"><div class="stream">${AGENT_FEEDS[FOCUS].map(renderTurn).join('')}</div></div>
+    ${renderComposer('Message '+a.name+'…','')}
+  </div>${renderRP()}</div>`;
+  wireInteractions();
+  const bb=stage.querySelector('#backBtn');
+  if(bb) bb.onclick=()=>{FOCUS=null;switchMode('orch');};
+}
+
+/* chrome */
+document.querySelectorAll('#modeSwitch button').forEach(b=>b.onclick=()=>switchMode(b.dataset.mode));
+$('rpBtn').onclick=()=>{RP_OPEN=!RP_OPEN;$('rpBtn').classList.toggle('on',RP_OPEN);render();};
+$('resetBtn').onclick=()=>{RP_OPEN=false;$('rpBtn').classList.remove('on');ORCH_TODO_OPEN=true;OP_TODO_OPEN=true;
+  idx={orch:0,oper:0};switchMode('orch');};
+function theme(){const dark=document.documentElement.dataset.theme!=='dark';
+  document.documentElement.dataset.theme=dark?'dark':'light';
+  $('themeBtn').textContent=dark?'Light':'Dark';$('themeBtn2').textContent=dark?'Light':'Dark';}
+$('themeBtn').onclick=theme;$('themeBtn2').onclick=theme;
+$('prev').onclick=()=>{const L=SETS[MODE].length;idx[MODE]=(idx[MODE]-1+L)%L;mount();};
+$('next').onclick=()=>{const L=SETS[MODE].length;idx[MODE]=(idx[MODE]+1)%L;mount();};
+
+document.addEventListener('keydown',(e)=>{
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  const t=e.target;
+  if(t&&(t.tagName==='TEXTAREA'||t.tagName==='INPUT'||t.tagName==='SELECT'))return;
+  const k=e.key.toLowerCase();
+  if(k==='m') switchMode(MODE==='orch'?'oper':'orch');
+  else if(k==='p') $('rpBtn').click();
+  else if(k==='t') theme();
+  else if(k==='r') $('resetBtn').click();
+  else if(e.key==='ArrowRight') $('next').click();
+  else if(e.key==='ArrowLeft') $('prev').click();
+  else if(e.key>='1'&&e.key<='9'){idx[MODE]=parseInt(e.key,10)-1;mount();}
+  else if(e.key==='0'){idx[MODE]=9;mount();}
+});
+
+mount();
+</script>
+</body>
+</html>

@@ -1,0 +1,546 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>blocks · 10 one-line refinements</title>
+<style>
+:root {
+  --bg:#ffffff; --bg-chrome:#f7f7f8; --bg-elevated:#ffffff; --bg-user:#f0f0f1;
+  --bg-hover:#ececee; --bg-code:#f6f6f7; --border:#e6e6e8; --border-strong:#d8d8db;
+  --text:#1c1c1e; --text-soft:#57575c; --text-dim:#8a8a90;
+  --accent:#2f6feb; --green:#1a7f4b; --red:#c0392b; --amber:#b7791f;
+  --mono:ui-monospace,"SF Mono","Menlo","Berkeley Mono",monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;
+  --col:820px; --scroll-thumb:#d5d5d8;
+  color-scheme:light;
+}
+:root[data-theme="dark"] {
+  --bg:#1c1c1e; --bg-chrome:#232326; --bg-elevated:#2a2a2e; --bg-user:#2c2c30;
+  --bg-hover:#333338; --bg-code:#242428; --border:#34343a; --border-strong:#45454c;
+  --text:#ececf0; --text-soft:#b6b6be; --text-dim:#8a8a94;
+  --accent:#5b8def; --green:#4ec282; --red:#ef6a5a; --amber:#e0a84e;
+  --scroll-thumb:#3d3d44; color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--sans);
+  font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+body{display:flex;flex-direction:column;overflow:hidden;user-select:none;}
+
+.tabbar{height:34px;flex:0 0 auto;background:var(--bg-chrome);border-bottom:1px solid var(--border);display:flex;}
+.tab{display:flex;align-items:center;gap:7px;padding:0 12px;max-width:360px;min-width:200px;
+  border-right:1px solid var(--border);color:var(--text-dim);font-size:12.5px;}
+.tab.active{background:var(--bg);color:var(--text);}
+.tab .tab-badge{width:14px;height:14px;border-radius:4px;background:linear-gradient(135deg,#6c8cff,#9b6cff);
+  flex:0 0 auto;display:grid;place-items:center;font-size:9px;font-weight:700;color:#fff;}
+
+.header{height:38px;flex:0 0 auto;display:flex;align-items:center;padding:0 14px;
+  border-bottom:1px solid var(--border);gap:10px;}
+.header .title{font-size:13.5px;font-weight:600;}
+.header .root{font-family:var(--mono);font-size:11.5px;color:var(--text-dim);background:var(--bg-code);
+  padding:2px 8px;border-radius:6px;}
+.header .hstatus{flex:1 1 auto;min-width:0;}
+.icon-btn{height:24px;min-width:24px;padding:0 8px;border-radius:6px;border:none;background:transparent;
+  color:var(--text-soft);display:grid;place-items:center;cursor:pointer;font:600 11.5px var(--sans);}
+.icon-btn:hover{background:var(--bg-hover);color:var(--text);}
+.icon-btn.on{background:var(--bg-hover);color:var(--text);}
+.spacer{flex:1;}
+
+.switchbar{flex:0 0 auto;display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;
+  background:var(--bg-chrome);border-bottom:1px solid var(--border);}
+.switchrail{display:flex;gap:3px;overflow-x:auto;flex:1 1 auto;min-width:0;scrollbar-width:none;}
+.switchrail::-webkit-scrollbar{height:0;}
+.sbtn{flex:0 0 auto;display:flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:6px;
+  border:1px solid transparent;background:transparent;color:var(--text-soft);cursor:pointer;
+  font:600 11.5px var(--sans);white-space:nowrap;}
+.sbtn b{font:600 10px var(--mono);color:var(--text-dim);}
+.sbtn:hover{background:var(--bg-hover);color:var(--text);}
+.sbtn.on{background:var(--bg-elevated);border-color:var(--border-strong);color:var(--text);}
+.sbtn.on b{color:var(--accent);}
+.cost{flex:0 0 auto;font:10.5px var(--mono);color:var(--text-dim);padding-left:8px;
+  border-left:1px solid var(--border);white-space:nowrap;font-variant-numeric:tabular-nums;}
+
+#feed{flex:1;min-height:0;overflow-y:auto;}
+#feed::-webkit-scrollbar{width:9px;}
+#feed::-webkit-scrollbar-thumb{background:var(--scroll-thumb);border-radius:8px;border:3px solid var(--bg);}
+.stream{max-width:var(--col);margin:0 auto;padding:12px 22px 6px;}
+
+.turn{margin:0;user-select:text;}
+.turn.user{display:flex;justify-content:flex-end;margin-bottom:7px;}
+.turn.user .bubble{background:var(--bg-user);border-radius:11px;padding:5px 11px;max-width:78%;
+  white-space:pre-wrap;word-break:break-word;line-height:1.45;font-size:13px;}
+.turn.assistant{font-size:13px;line-height:1.45;margin:0 0 5px;}
+.turn.assistant code{font-family:var(--mono);font-size:12px;background:var(--bg-code);
+  border:1px solid var(--border);border-radius:4px;padding:0 3px;}
+.turn.system{color:var(--text-dim);font-size:11px;font-family:var(--mono);margin-bottom:6px;}
+
+/* ---- the one line, in its many homes ---- */
+.line{display:flex;align-items:center;gap:7px;min-width:0;font:11.5px var(--mono);
+  color:var(--text-dim);white-space:nowrap;}
+.line .spin{flex:0 0 auto;width:9px;height:9px;border:1.5px solid var(--border-strong);
+  border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;}
+.line .dot{flex:0 0 auto;width:7px;height:7px;border-radius:50%;background:var(--green);}
+.line .dot.idle{background:var(--border-strong);}
+.line .dot.err{background:var(--red);}
+.line .cmd{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--text-soft);}
+.line .num{font-variant-numeric:tabular-nums;}
+.line .sep{color:var(--border-strong);}
+.line .err{color:var(--red);}
+.line .ok{color:var(--green);}
+.line .grow{flex:1 1 auto;min-width:0;}
+@keyframes spin{to{transform:rotate(360deg);}}
+
+/* dock: a fixed strip between transcript and composer */
+#dock{flex:0 0 auto;}
+#dock:empty{display:none;}
+.dockbar{border-top:1px solid var(--border);background:var(--bg-chrome);
+  padding:5px 22px;display:flex;justify-content:center;}
+.dockbar>.inner{width:100%;max-width:var(--col);}
+
+/* in-flow tail */
+.tail{margin:2px 0 6px;cursor:pointer;}
+.tail:hover .cmd{color:var(--text);}
+
+/* turn ledger: prose line with counts appended */
+.turn.ledger{display:flex;align-items:baseline;gap:8px;font-size:13px;line-height:1.45;margin-bottom:6px;}
+.turn.ledger .txt{min-width:0;}
+.turn.ledger .led{margin-left:auto;flex:0 0 auto;font:10.5px var(--mono);color:var(--text-dim);
+  cursor:pointer;white-space:nowrap;}
+.turn.ledger .led:hover{color:var(--text);}
+.turn.ledger .led i{font-style:normal;margin-right:2px;}
+.turn.ledger .led .e{color:var(--red);} .turn.ledger .led .q{color:var(--amber);}
+
+/* progress bar line */
+.pbar{flex:0 0 auto;width:76px;height:6px;border-radius:3px;background:var(--border);
+  overflow:hidden;margin-right:2px;}
+.pbar i{display:block;height:100%;background:var(--green);transition:width .25s;}
+.pbar i.live{background:var(--accent);}
+
+/* marquee */
+.marquee{flex:1 1 auto;min-width:0;overflow:hidden;position:relative;height:15px;}
+.marquee .track{position:absolute;white-space:nowrap;display:flex;gap:14px;align-items:center;
+  animation:slide 22s linear infinite;}
+.marquee .track span{color:var(--text-dim);}
+.marquee .track span.now{color:var(--text-soft);}
+@keyframes slide{from{transform:translateX(0);}to{transform:translateX(-50%);}}
+
+/* heartbeat */
+.heart{flex:0 0 auto;width:7px;height:7px;border-radius:50%;background:var(--accent);
+  animation:beat 1.4s ease-in-out infinite;}
+@keyframes beat{0%,100%{opacity:.3;transform:scale(.8);}50%{opacity:1;transform:scale(1);}}
+
+/* popover */
+#pop{position:fixed;right:16px;bottom:96px;z-index:80;width:min(560px,calc(100vw - 32px));
+  max-height:52vh;overflow:auto;background:var(--bg-elevated);border:1px solid var(--border-strong);
+  border-radius:12px;box-shadow:0 24px 60px -20px rgba(0,0,0,.45);padding:10px 12px;}
+#pop[hidden]{display:none;}
+#pop .pop-h{display:flex;align-items:center;gap:8px;font:600 11.5px var(--sans);
+  color:var(--text-soft);margin-bottom:7px;}
+#pop .pop-h .sp{flex:1;}
+
+/* log rows (used by expand-all + popover) */
+.row{display:flex;align-items:center;gap:7px;min-width:0;height:19px;font:11.5px var(--mono);
+  color:var(--text-dim);cursor:pointer;}
+.row:hover{color:var(--text);}
+.row .ic{flex:0 0 auto;width:12px;text-align:center;}
+.row .c{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.row .ms{flex:0 0 auto;font-variant-numeric:tabular-nums;font-size:10.5px;}
+.row.e .c{color:var(--red);} .row.q .c{color:var(--amber);}
+.row .g{flex:0 0 auto;font-size:9.5px;}
+.row .g.a{color:var(--green);} .row .g.e{color:var(--red);} .row .g.q{color:var(--amber);}
+
+.tdetail{margin:2px 0 5px;}
+.tdetail .tcmd{font-family:var(--mono);font-size:11.5px;line-height:1.5;background:var(--bg-user);
+  border:1px solid var(--border);border-radius:6px;padding:5px 8px;white-space:pre-wrap;word-break:break-word;}
+.tdetail .tcmd::before{content:'$ ';color:var(--text-dim);}
+.tdetail .tresult{font-family:var(--mono);font-size:11.5px;line-height:1.5;background:var(--bg-code);
+  border:1px solid var(--border);border-radius:6px;padding:5px 8px;margin-top:3px;
+  white-space:pre-wrap;word-break:break-word;max-height:200px;overflow:auto;}
+.tdetail .tresult.is-error{color:var(--red);}
+.tdetail .tmeta{font:10.5px var(--mono);color:var(--text-dim);margin-top:2px;}
+
+.composer{flex:0 0 auto;padding:5px 22px 11px;}
+.composer .box{border:1px solid var(--border-strong);border-radius:13px;background:var(--bg-elevated);
+  padding:7px 12px 5px;max-width:var(--col);margin:0 auto;}
+.composer textarea{width:100%;border:none;outline:none;resize:none;background:transparent;color:var(--text);
+  font:13.5px/1.5 var(--sans);min-height:20px;}
+
+.pbanner{position:fixed;left:12px;bottom:12px;z-index:90;max-width:370px;background:rgba(20,20,22,.9);
+  color:#e8e8ec;backdrop-filter:blur(12px);border-radius:11px;padding:8px 11px;font-size:11.5px;
+  line-height:1.45;box-shadow:0 10px 30px -12px rgba(0,0,0,.6);}
+.pbanner b{display:block;font-size:12.5px;color:#fff;margin-bottom:2px;}
+.hud{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:95;display:flex;align-items:center;
+  gap:5px;background:rgba(20,20,22,.93);color:#fff;backdrop-filter:blur(14px);border-radius:999px;
+  padding:5px 9px;box-shadow:0 10px 30px -10px rgba(0,0,0,.6);font-size:12px;max-width:calc(100vw - 24px);}
+.hud button{border:0;background:transparent;color:#d8d8de;cursor:pointer;font:600 12px var(--sans);
+  padding:5px 9px;border-radius:999px;}
+.hud button:hover{background:rgba(255,255,255,.14);color:#fff;}
+.hud button.on{background:rgba(255,255,255,.2);color:#fff;}
+.hud .keys{font-family:var(--mono);font-size:10.5px;opacity:.5;padding-right:6px;}
+</style>
+</head>
+<body>
+
+<div class="tabbar">
+  <div class="tab active">
+    <span class="tab-badge">b</span>
+    <span class="tab-title" id="tabTitle">blocks · one-line</span>
+    <span style="margin-left:auto;color:var(--text-dim);font-size:15px;line-height:1;opacity:.7">×</span>
+  </div>
+</div>
+
+<div class="header">
+  <span class="title">blocks</span>
+  <span class="root">~/Projects/blocks</span>
+  <span class="hstatus" id="hstatus"></span>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="playBtn">Pause</button>
+  <button class="icon-btn" id="themeBtn">Dark</button>
+</div>
+
+<div class="switchbar">
+  <div class="switchrail" id="rail"></div>
+  <span class="cost" id="cost">—</span>
+</div>
+
+<div id="feed"><div class="stream" id="stream"></div></div>
+<div id="dock"></div>
+
+<div class="composer">
+  <div class="box">
+    <textarea id="ta" rows="1" placeholder="Instruct the orchestrator — it will delegate…"></textarea>
+  </div>
+</div>
+
+<div id="pop" hidden></div>
+
+<div class="pbanner" id="banner"><b>—</b><span id="bannerNote"></span></div>
+
+<div class="hud">
+  <span style="font:600 11px var(--mono);opacity:.55" id="hudIdx">01</span>
+  <span id="hudName" style="font-weight:650">—</span>
+  <button id="prev">‹</button><button id="next">›</button>
+  <button id="playBtn2">Pause</button>
+  <button id="themeBtn2">Dark</button>
+  <span class="keys">1–0 · ←→ · SPACE · T</span>
+</div>
+
+<script>
+/* ============================================================
+   FIXTURE — 5 runs / 9 calls, plus a live pointer that sweeps so
+   you can see the one line actually behave as a status.
+   ============================================================ */
+const TRANSCRIPT=[
+  {kind:'system',text:'orchestrator · session ~/Projects/blocks'},
+  {kind:'user',text:'Refactor the plan bar so it can show what the model is doing, then get it reviewed.'},
+  {kind:'assistant',text:'Splitting into three subagents: one explores the render path, one builds the streaming renderer, one verifies.'},
+  {kind:'tools',calls:[
+    {tool:'grep',args:'{"pattern":"renderPlan|todos","path":"core/internal/web/app.js"}',ok:true,verdict:'allow',
+     layer:'rule',reason:'read-only search inside the project root',ms:38,out:'6 matches in app.js'},
+    {tool:'read',args:'{"path":"core/internal/web/app.js","offset":280,"limit":60}',ok:true,verdict:'allow',
+     layer:'rule',reason:'read-only',ms:12,out:'60 lines returned'},
+    {tool:'bash',args:'{"command":"go test ./internal/web/... 2>&1 | tail -20"}',ok:true,verdict:'ask',
+     layer:'judge',reason:'runs the package test suite — bounded, no writes',risk:'low',ms:4120,out:'ok  blocks/internal/web  0.412s'}
+  ]},
+  {kind:'assistant',text:'`renderPlan()` in app.js paints the bar, fed by the `todos` event. Handing findings to forge.'},
+  {kind:'tools',calls:[
+    {tool:'edit',args:'{"path":"core/internal/web/app.js"}',ok:true,verdict:'allow',layer:'rule',
+     reason:'edit inside the project root',ms:9,out:'+42 −11 in app.js'},
+    {tool:'bash',args:'{"command":"gofmt -l core/internal/web && go vet ./internal/... && go test ./internal/..."}',
+     ok:null,pending:true,verdict:'ask',layer:'judge',reason:'build + vet across the module',risk:'low'}
+  ]},
+  {kind:'assistant',text:'Compiler is clean so far — waiting on the full test run before I ping warden.'},
+  {kind:'tools',calls:[
+    {tool:'bash',args:'{"command":"rm -rf ~/Library/Caches/blocks && ./scripts/reseed.sh --force"}',ok:false,
+     verdict:'deny',layer:'judge',reason:'deletes outside the project root',risk:'high',ms:3,
+     out:'refused: path escapes the sandbox root'}
+  ]},
+  {kind:'assistant',text:'That run was denied by the governor, so I re-ran it scoped to the project instead.'},
+  {kind:'tools',calls:[
+    {tool:'bash',args:'{"command":"go test ./internal/... 2>&1 | tail -5"}',ok:true,verdict:'allow',
+     layer:'rule',reason:'bounded test run',ms:2870,out:'ok  blocks/internal/web'},
+    {tool:'read',args:'{"path":"core/internal/web/style.css","offset":425,"limit":95}',ok:true,verdict:'allow',
+     layer:'rule',reason:'read-only',ms:14,out:'95 lines returned'}
+  ]},
+  {kind:'assistant',text:'Green across the module. Sending the diff to warden for review.'},
+  {kind:'tools',calls:[
+    {tool:'grep',args:'{"pattern":"\\\\.tool summary","path":"core/internal/web/style.css"}',ok:null,pending:true,
+     verdict:'ask',layer:'judge',reason:'read-only search',risk:'low'}
+  ]},
+  {kind:'assistant',text:'Still waiting on warden\u2019s audit before I claim this is done.'}
+];
+
+/* flat, ordered view of every call — the thing the one line reports on */
+const SEQ=[];
+TRANSCRIPT.forEach((t,i)=>{ if(t.kind==='tools') t.calls.forEach((c,j)=>SEQ.push({t,i,j,c})); });
+const CALLS=SEQ.map(s=>s.c);
+const RUNCOUNT=TRANSCRIPT.filter(t=>t.kind==='tools').length;
+
+const toolIcons={read:'◧',glob:'✦',grep:'⌕',write:'✎',edit:'✎',delete:'⌫',bash:'⌘',todo:'☑'};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const rawArg=c=>{try{const o=JSON.parse(c.args);return o.command||o.path||o.pattern||c.args||'';}catch(_){return c.args||'';}};
+const arg=c=>String(rawArg(c)).replace(/\s+/g,' ').trim();
+const mdText=t=>esc(t).replace(/`([^`]+)`/g,'<code>$1</code>');
+const cls=c=>c.pending?'p':(c.ok===false||c.verdict==='deny')?'e':(c.verdict==='ask')?'q':'a';
+const gGlyph=c=>c.pending?'<span class="spin"></span>'
+  :c.verdict==='allow'?'<span class="g a">✓</span>':c.verdict==='deny'?'<span class="g e">✕</span>'
+  :c.verdict==='ask'?'<span class="g q">?</span>':'';
+const titleOf=c=>`${c.tool} — ${rawArg(c)}${c.reason?('\n'+c.layer+': '+c.reason):''}`;
+const msTxt=ms=>ms<1000?ms+'ms':(ms/1000).toFixed(1)+'s';
+
+/* ---- live simulation ---- */
+let live=0, playing=true;
+const isLive=()=>live<SEQ.length;
+const atCall=()=>SEQ[Math.min(live,SEQ.length-1)];
+const elapsed=()=>CALLS.slice(0,live).reduce((a,c)=>a+(c.ms||0),0)+ (isLive()?(atCall().c.ms||350):0);
+const errs=()=>CALLS.slice(0,live).filter(c=>c.ok===false||c.verdict==='deny').length;
+
+/* ============================================================
+   THE ONE LINE — placement/liveness/verbosity all vary.
+   Every option keeps tool calls at ONE line; the transcript is prose.
+   ============================================================ */
+const OPTS=[
+
+/* 1 · the line is docked, live, and always present */
+{name:'Docked ticker',tag:'dock · live',
+ note:'A live status line docked between the transcript and the composer. Always present, never scrolls, mutates in place. The transcript holds prose only.',
+ dock:ticker},
+
+/* 2 · same line, but it lives in the flow at the end of the transcript */
+{name:'In-flow ticker',tag:'tail · live',
+ note:'Identical content to the docked ticker, but parked at the end of the transcript stream. Click it to open the full log in place.',
+ tail:()=>tailWrap(line(tickerBody())), click:'expand'},
+
+/* 3 · the line only exists while work is happening */
+{name:'Idle-vanish',tag:'tail · ephemeral',
+ note:'The line appears only while tools are running, then disappears completely. When idle and nothing failed, tool activity costs zero pixels.',
+ tail:()=>tailWrap(isLive()?line(tickerBody())
+   :(errs()?line(`<span class="dot err"></span><span class="err">${errs()} denied</span>`):''))},
+
+/* 4 · each assistant message is one line; its tools ride along at the end */
+{name:'Turn ledger',tag:'per-turn',
+ note:'One line per assistant turn. The tool calls that turn caused are reduced to counts at the right edge of the same line — the transcript never grows a second row.',
+ prose:(t,i)=>ledger(t,i)},
+
+/* 5 · show only what is executing right now */
+{name:'Now only',tag:'dock · minimal',
+ note:'The line reports nothing but the command executing right now: spinner, tool, command. No counts, no history, no session totals.',
+ dock:()=>line(`<span class="spin"></span><span>${esc(atCall().c.tool)}</span>`+
+   `<span class="cmd">${esc(arg(atCall().c))}</span>`) },
+
+/* 6 · the line carries a progress bar */
+{name:'Progress line',tag:'dock · progress',
+ note:'A fill bar plus the current command: how far through the call sequence we are, and what is running. One line, 20px.',
+ dock:()=>{const pct=Math.round(live/SEQ.length*100);
+   return line(`<span class="pbar"><i class="${isLive()?'live':''}" style="width:${pct}%"></i></span>`+
+   `<span class="num">${live}/${SEQ.length}</span>`+
+   `<span class="cmd">${esc(arg(atCall().c))}</span>`);} },
+
+/* 7 · the one line opens an overlay; the transcript never reflows */
+{name:'Log popover',tag:'dock · overlay',
+ note:'One line, and clicking it opens a floating log overlay. Because the log is an overlay, expanding never pushes the transcript around.',
+ dock:()=>line(`<span class="dot ${isLive()?'':'idle'}"></span><span>${RUNCOUNT} runs</span>`+
+   `<span class="sep">·</span><span>${SEQ.length} calls</span>`+
+   `<span class="sep">·</span>${errs()?`<span class="err">${errs()} denied</span>`:'<span class="ok">clean</span>'}`+
+   `<span class="grow"></span><span class="cmd">log ▸</span>`), click:'pop'},
+
+/* 8 · the line leaves the transcript entirely, for the header chrome */
+{name:'Chrome status',tag:'header',
+ note:'Tool state moves out of the conversation into the header chrome, like an editor status bar. The reading column contains nothing but prose.',
+ header:()=>`<span class="line">`+
+   (isLive()?`<span class="spin"></span>`:`<span class="dot ${errs()?'err':'idle'}"></span>`)+
+   `<span>${esc(isLive()?atCall().c.tool:'idle')}</span>`+
+   `<span class="cmd">${esc(isLive()?arg(atCall().c):'waiting for you')}</span>`+
+   `<span class="sep">·</span><span class="num">${live}/${SEQ.length}</span>`+
+   (errs()?`<span class="sep">·</span><span class="err">${errs()} denied</span>`:'')+`</span>`},
+
+/* 9 · one line, showing history by horizontal marquee instead of height */
+{name:'Marquee tail',tag:'tail · history',
+ note:'One line that horizontally scrolls through every command ever run. Recency without vertical cost — no rows, ever.',
+ tail:()=>{const items=CALLS.map((c,k)=>`<span class="${k===live%SEQ.length?'now':''}">${toolIcons[c.tool]||'•'} ${esc(arg(c))}</span>`)
+     .join(''); const dup=items;
+   return tailWrap(`<div class="marquee"><div class="track">${items}${dup}</div></div>`);} },
+
+/* 10 · the absolute floor */
+{name:'Heartbeat',tag:'dock · minimal',
+ note:'The floor: one pulsing dot and nothing else while work happens, or a quiet dot when idle. Zero text unless something failed.',
+ dock:()=>line(isLive()
+   ? `<span class="heart"></span><span class="num">${Math.round(elapsed()/1000)}s</span>`
+   : (errs()?`<span class="dot err"></span><span class="err">${errs()} denied</span>`
+            :`<span class="dot idle"></span>`)) }
+];
+
+/* ---------- shared renderers ---------- */
+function line(inner){return `<div class="line">${inner}</div>`;}
+/* tail options wrap their line so it gets the in-flow placement styling */
+function tailWrap(inner){return `<div class="tail" data-tail>${inner}</div>`;}
+function tickerBody(){
+  const c=atCall().c;
+  return (isLive()?`<span class="spin"></span>`:`<span class="dot ${errs()?'err':''}"></span>`)+
+    `<span>${esc(isLive()?c.tool:'idle')}</span>`+
+    `<span class="cmd">${esc(isLive()?arg(c):'waiting for you')}</span>`+
+    `<span class="sep">·</span><span class="num">${live}/${SEQ.length}</span>`+
+    (errs()?`<span class="sep">·</span><span class="err">${errs()} denied</span>`:'');
+}
+function ticker(){return `<div class="dockbar"><div class="inner">${line(tickerBody())}</div></div>`;}
+/* one line per assistant turn, with that turn's tool counts at the right edge */
+function ledger(t,i){
+  const nx=TRANSCRIPT[i+1];
+  const calls=(nx&&nx.kind==='tools')?nx.calls:[];
+  let led='';
+  if(calls.length){
+    const counts={}; calls.forEach(c=>counts[c.tool]=(counts[c.tool]||0)+1);
+    const e=calls.filter(c=>c.ok===false||c.verdict==='deny').length;
+    const q=calls.filter(c=>c.verdict==='ask'&&c.ok!==false).length;
+    led=Object.entries(counts).map(([k,v])=>`<i>${toolIcons[k]||'•'}</i>${v}`).join(' ')
+      +(e?` <i class="e">✕</i>${e}`:'')+(q?` <i class="q">?</i>${q}`:'');
+  }
+  return `<div class="turn ledger" data-t="${i}"><span class="txt">${mdText(t.text)}</span>`+
+    (led?`<span class="led" data-t="${i+1}">${led}</span>`:'')+`</div>`;
+}
+function fullLog(){
+  return SEQ.map(s=>{
+    const c=s.c, k=titkey(s.i,s.j);
+    return `<div class="row ${cls(c)}" data-t="${s.i}" data-x="${s.j}" title="${esc(titleOf(c))}">`+
+      `<span class="ic">${toolIcons[c.tool]||'•'}</span><span class="c">${esc(arg(c))}</span>`+
+      (c.ms?`<span class="ms">${msTxt(c.ms)}</span>`:'')+gGlyph(c)+`</div>`+
+      (state.open[k]?detailHTML(c):'');
+  }).join('');
+}
+const titkey=(i,j)=>i+':'+j;
+function detailHTML(c){
+  const cmd=c.tool==='bash'?`<div class="tcmd">${esc(rawArg(c))}</div>`:'';
+  const out=c.pending?'<div class="tresult">running…</div>'
+    :(c.out?`<div class="tresult${c.ok===false?' is-error':''}">${esc(c.out)}</div>`:'');
+  const meta=`${c.tool} · ${c.ok===false?'failed':c.pending?'judging':'ok'}`
+    +(c.ms?` · ${msTxt(c.ms)}`:'')+(c.reason?` · ${c.layer}: ${c.reason}`:'');
+  return `<div class="tdetail">${cmd}${out}<div class="tmeta">${esc(meta)}</div></div>`;
+}
+
+/* ============================================================
+   RENDER
+   ============================================================ */
+let cur=0;
+const state={open:{},expanded:false,pop:false};
+const stream=$('stream'), dock=$('dock'), pop=$('pop');
+
+function baseTurn(t){
+  if(t.kind==='system') return `<div class="turn system">${esc(t.text)}</div>`;
+  if(t.kind==='user')   return `<div class="turn user"><div class="bubble">${esc(t.text)}</div></div>`;
+  if(t.kind==='assistant') return `<div class="turn assistant">${mdText(t.text)}</div>`;
+  return '';
+}
+function mount(keep){
+  const o=OPTS[cur];
+  const top=$('feed').scrollTop;
+  stream.innerHTML=TRANSCRIPT.map((t,i)=>{
+    if(t.kind==='tools') return '';
+    if(t.kind==='assistant'&&o.prose) return o.prose(t,i);
+    return baseTurn(t);
+  }).join('')
+  + (o.tail?o.tail():'')
+  + (state.expanded&&o.click==='expand'?`<div class="logbox">${fullLog()}</div>`:'');
+
+  dock.innerHTML=o.dock?o.dock():'';
+  $('hstatus').innerHTML=o.header?o.header():'';
+
+  pop.hidden=!state.pop;
+  pop.innerHTML=state.pop
+    ? `<div class="pop-h"><b style="color:var(--text)">Tool log</b><span class="sp"></span>
+       <span style="font:11px var(--mono);color:var(--text-dim)">${RUNCOUNT} runs · ${SEQ.length} calls</span>
+       <button class="icon-btn" id="popClose">Close</button></div>${fullLog()}`
+    : '';
+
+  wire();
+  if(keep) $('feed').scrollTop=top;
+
+  $('hudIdx').textContent=String(cur+1).padStart(2,'0');
+  $('hudName').textContent=o.name;
+  $('banner').querySelector('b').textContent=(cur+1)+' · '+o.name;
+  $('bannerNote').textContent=o.note;
+  $('tabTitle').textContent='blocks · '+o.name;
+  document.querySelectorAll('#rail .sbtn').forEach(b=>b.classList.toggle('on',+b.dataset.i===cur));
+
+  // honest cost: tool markup only (dock/tail/header/log), never the prose
+  const toolH=Math.round(
+    [...dock.children,...stream.querySelectorAll('.tail,.logbox')].reduce((a,el)=>a+el.getBoundingClientRect().height,0)
+  );
+  const hs=$('hstatus').getBoundingClientRect().height;
+  const shown=(o.header? hs : toolH);
+  $('cost').textContent=`tool cost ${Math.round(shown)}px`;
+}
+function wire(){
+  stream.querySelectorAll('.row[data-x],#pop .row[data-x]').forEach(el=>el.onclick=(e)=>{
+    e.stopPropagation();
+    const k=titkey(el.dataset.t,el.dataset.x);
+    state.open[k]=!state.open[k]; mount(true);
+  });
+  stream.querySelectorAll('.led[data-t]').forEach(el=>el.onclick=(e)=>{
+    e.stopPropagation(); state.expanded=!state.expanded; state.pop=true; mount(true);
+  });
+  stream.querySelectorAll('.tail').forEach(el=>el.onclick=(e)=>{
+    e.stopPropagation();
+    if(OPTS[cur].click==='pop'){state.pop=!state.pop;} else {state.expanded=!state.expanded;}
+    mount(true);
+  });
+  const pd=dock.querySelector('.line');
+  if(pd&&OPTS[cur].click) pd.onclick=(e)=>{e.stopPropagation();
+    if(OPTS[cur].click==='pop'){state.pop=!state.pop;} else {state.expanded=!state.expanded;} mount(true);};
+  const pc=$('popClose'); if(pc) pc.onclick=()=>{state.pop=false;mount(true);};
+}
+
+/* rail */
+$('rail').innerHTML=OPTS.map((o,i)=>
+  `<button class="sbtn" data-i="${i}"><b>${i===9?0:i+1}</b>${esc(o.name)}</button>`).join('');
+document.querySelectorAll('#rail .sbtn').forEach(b=>b.onclick=()=>{
+  cur=+b.dataset.i; state.open={}; state.expanded=false; state.pop=false; mount();
+});
+
+$('prev').onclick=()=>{cur=(cur-1+OPTS.length)%OPTS.length;state.open={};state.expanded=false;state.pop=false;mount();};
+$('next').onclick=()=>{cur=(cur+1)%OPTS.length;state.open={};state.expanded=false;state.pop=false;mount();};
+function theme(){
+  const d=document.documentElement.dataset.theme!=='dark';
+  document.documentElement.dataset.theme=d?'dark':'light';
+  $('themeBtn').textContent=d?'Light':'Dark'; $('themeBtn2').textContent=d?'Light':'Dark';
+}
+$('themeBtn').onclick=theme;$('themeBtn2').onclick=theme;
+function play(){playing=!playing;$('playBtn').textContent=playing?'Pause':'Play';
+  $('playBtn2').textContent=playing?'Pause':'Play';$('playBtn').classList.toggle('on',!playing);}
+$('playBtn').onclick=play;$('playBtn2').onclick=play;
+
+document.addEventListener('keydown',(e)=>{
+  if(e.metaKey||e.ctrlKey||e.altKey)return;
+  const t=e.target; if(t&&(t.tagName==='TEXTAREA'||t.tagName==='INPUT'))return;
+  if(e.key==='ArrowRight'){cur=(cur+1)%OPTS.length;state.open={};state.expanded=false;state.pop=false;mount();}
+  else if(e.key==='ArrowLeft'){cur=(cur-1+OPTS.length)%OPTS.length;state.open={};state.expanded=false;state.pop=false;mount();}
+  else if(e.key===' '){e.preventDefault();play();}
+  else if(e.key.toLowerCase()==='t')theme();
+  else if(e.key>='1'&&e.key<='9'){cur=parseInt(e.key,10)-1;state.open={};state.expanded=false;state.pop=false;mount();}
+  else if(e.key==='0'){cur=9;state.open={};state.expanded=false;state.pop=false;mount();}
+});
+
+/* the heartbeat that makes the "live" options live */
+setInterval(()=>{ if(!playing)return; live=(live+1)%(SEQ.length+1); mount(true); },1100);
+
+const ta=$('ta');
+ta.oninput=()=>{ta.style.height='auto';ta.style.height=Math.min(120,ta.scrollHeight)+'px';};
+ta.onkeydown=(e)=>{
+  if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();
+    const v=(ta.value||'').trim(); if(!v)return;
+    TRANSCRIPT.push({kind:'user',text:v});
+    TRANSCRIPT.push({kind:'assistant',text:'Delegating that across the active subagents now.'});
+    ta.value='';ta.style.height='auto';mount();$('feed').scrollTop=$('feed').scrollHeight;}
+};
+
+/* deep link: #2 opens straight to that option (handy for reviewing one on its own) */
+(function(){
+  const s=/slow/.test(location.hash);
+  if(s) playing=false;
+  const m=/(\d+)/.exec(location.hash);
+  if(m){const n=parseInt(m[1],10); if(n>=1&&n<=OPTS.length) cur=n-1;}
+})();
+mount();
+</script>
+</body>
+</html>

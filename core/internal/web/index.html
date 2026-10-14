@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>blocks</title>
+<link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <div class="tabbar" id="tabbar">
+    <div class="tab active">
+      <span class="tab-badge">b</span>
+      <span class="tab-title" id="tabTitle">blocks</span>
+      <span class="tab-close">×</span>
+    </div>
+    <div class="tab-new" id="newTab">+</div>
+  </div>
+
+  <div class="header">
+    <span class="title">blocks</span>
+    <span class="root" id="rootLabel" title="">no folder</span>
+    <!-- mode switch: chat (single agent) ⇄ orchestrator (command bridge) -->
+    <div class="modeswitch" id="modeSwitch">
+      <button data-mode="chat" class="on">Chat</button>
+      <button data-mode="orch">Orchestrator</button>
+    </div>
+    <span class="spacer"></span>
+    <button class="icon-btn" id="tickerBtn" title="Collapse tool calls to one live line">Ticker: off</button>
+    <button class="icon-btn" id="sessionsBtn" title="Projects &amp; sessions (⌘P)">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 12h18"/></svg>
+    </button>
+    <button class="icon-btn" id="folderBtn" title="Open project folder">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+    </button>
+    <button class="icon-btn" id="settingsBtn" title="Settings">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.9 1.2 2 2 0 0 1-4 0 1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 4 15a2 2 0 0 1 0-4 1.7 1.7 0 0 0 1.5-2.6l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 11 4a2 2 0 0 1 4 0 1.7 1.7 0 0 0 2.6 1.5l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1A1.7 1.7 0 0 0 20 11a2 2 0 0 1 0 4z"/></svg>
+    </button>
+  </div>
+
+  <!-- ============ workspace ============ -->
+  <!-- In both modes the MAIN CHAT (transcript + composer) is the working
+       surface: that is where you type and where all real work happens. The
+       command bridge only ADDS the orchestration surface beside it — the
+       subagent board and the todo/inbox rail. Orchestrator mode therefore
+       never moves your work into a side panel. -->
+  <div class="workspace" id="workspace">
+    <div class="mainchat" id="mainchat">
+      <div class="scroll" id="scroll">
+        <div class="stream empty" id="stream">
+          <div class="logo">blocks</div>
+          <div class="hint">Pick a project folder to get started</div>
+        </div>
+      </div>
+
+      <!-- floating todo widget, pinned bottom-right above the composer -->
+      <div class="planbar" id="planBar"></div>
+
+      <div id="permitHost"></div>
+
+      <div class="composer" id="composer">
+    <div class="box" id="composerBox">
+      <div class="attach-tray" id="attachTray" hidden></div>
+      <input type="file" id="attachInput" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden />
+      <textarea id="input" rows="1" placeholder="Ask anything, / for commands, @ for context..." disabled></textarea>
+      <div class="bar">
+        <div class="chip" id="plusChip" title="Attach images (or paste / drop them)">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg></span>
+        </div>
+        <div class="chip mode" id="modeChip"><span id="modeName">Normal</span> <span class="caret">▾</span></div>
+        <div class="chip model" id="modelChip"><span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/></svg></span><span id="modelName">—</span> <span class="caret">▾</span></div>
+        <div class="chip" id="nitroChip" title="OpenRouter routing: Normal balances cost/quality, Nitro favors throughput">Normal</div>
+        <div class="chip" id="effortChip">Default <span class="caret">▾</span></div>
+        <span class="spacer"></span>
+        <button class="stop-btn" id="stopBtn" title="Stop the agent (Esc)" hidden>
+          <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+        </button>
+        <button class="send" id="sendBtn" disabled>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+    </div><!-- /mainchat -->
+
+    <!-- orchestration surface: only shown in orchestrator mode. It sits BESIDE
+         the main chat, so the chat stays the place you work. -->
+    <div class="bridge" id="bridge">
+      <!-- drag handles: left edge resizes the whole bridge (chat ⇄ subagents),
+           the middle one resizes the todo/inbox rail. Double-click resets. -->
+      <div class="b-resizer" data-resize="bridge" title="Drag to resize · double-click to reset"></div>
+      <div class="b-col b-center">
+        <div class="b-colhead">
+          <span class="b-spin"></span>
+          <span class="b-coltitle">Subagents</span>
+          <span class="b-colsub" id="subsSub"></span>
+          <span class="spacer"></span>
+          <button class="b-btn" id="delegateBtn" title="Ask the agent to delegate this work">＋ Delegate</button>
+          <button class="b-tab" id="subsToggle">Hide</button>
+        </div>
+        <div class="b-sections" id="subsSections"></div>
+      </div>
+
+      <div class="b-resizer" data-resize="rail" title="Drag to resize · double-click to reset"></div>
+      <aside class="b-col b-rail">
+        <div class="b-railsec">
+          <div class="b-railhead"><span class="b-coltitle">Todo</span>
+            <span class="b-colsub" id="railTodoSum"></span></div>
+          <div class="b-todogroups" id="railTodo"></div>
+        </div>
+        <div class="b-railsec b-railsec-grow">
+          <div class="b-railhead"><span class="b-coltitle">Inbox</span>
+            <span class="b-colsub" id="railInboxSum"></span></div>
+          <div class="b-inbox" id="railInbox"></div>
+        </div>
+      </aside>
+    </div>
+  </div><!-- /workspace -->
+
+  <!-- ============ operator view ============ -->
+  <!-- Opened from any subagent tile or inbox item: shows THAT worker's own
+       transcript — the task it was given, what it ran, and its result. It
+       overlays the workspace so you can drill into one subagent without
+       losing your place in the main chat. -->
+  <div class="opview" id="opView">
+    <div class="op-card">
+      <div class="op-head">
+        <span class="dot" id="opDot"></span>
+        <b id="opName">subagent</b>
+        <span class="tag" id="opState"></span>
+        <span class="op-sub" id="opRole"></span>
+        <span class="spacer"></span>
+        <span class="frac" id="opProg"></span>
+        <button class="b-btn" id="opClose" title="Close (Esc)">✕</button>
+      </div>
+      <div class="op-task" id="opTask"></div>
+      <div class="op-body" id="opBody"></div>
+    </div>
+  </div>
+
+  <script src="/highlight.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

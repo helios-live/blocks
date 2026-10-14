@@ -1,0 +1,1123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>blocks · 10 composable interfaces</title>
+<style>
+/* ============================================================
+   VERBATIM app tokens from core/internal/web/style.css
+   ============================================================ */
+:root {
+  --bg:#ffffff; --bg-chrome:#f7f7f8; --bg-elevated:#ffffff; --bg-user:#f0f0f1;
+  --bg-hover:#ececee; --bg-code:#f6f6f7; --border:#e6e6e8; --border-strong:#d8d8db;
+  --text:#1c1c1e; --text-soft:#57575c; --text-dim:#8a8a90;
+  --accent:#2f6feb; --green:#1a7f4b; --red:#c0392b; --amber:#b7791f;
+  --mono:ui-monospace,"SF Mono","Menlo","Berkeley Mono",monospace;
+  --sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;
+  --radius:10px; --col:780px;
+  --scroll-thumb:#d5d5d8; --bg-row:#fafafb; --focus-border:#b9c7e6;
+  color-scheme:light;
+}
+:root[data-theme="dark"] {
+  --bg:#1c1c1e; --bg-chrome:#232326; --bg-elevated:#2a2a2e; --bg-user:#2c2c30;
+  --bg-hover:#333338; --bg-code:#242428; --border:#34343a; --border-strong:#45454c;
+  --text:#ececf0; --text-soft:#b6b6be; --text-dim:#8a8a94;
+  --accent:#5b8def; --green:#4ec282; --red:#ef6a5a; --amber:#e0a84e;
+  --scroll-thumb:#3d3d44; --bg-row:#232327; --focus-border:#4a5a7a;
+  color-scheme:dark;
+}
+*{box-sizing:border-box;margin:0;padding:0;}
+html,body{height:100%;background:var(--bg);color:var(--text);font-family:var(--sans);
+  font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+body{display:flex;flex-direction:column;overflow:hidden;user-select:none;}
+
+/* ---------- app chrome (real) ---------- */
+.tabbar{height:38px;flex:0 0 auto;background:var(--bg-chrome);border-bottom:1px solid var(--border);
+  display:flex;align-items:stretch;padding-left:2px;}
+.tab{display:flex;align-items:center;gap:7px;padding:0 12px;max-width:280px;min-width:160px;
+  border-right:1px solid var(--border);color:var(--text-dim);font-size:12.5px;}
+.tab.active{background:var(--bg);color:var(--text);}
+.tab .tab-badge{width:15px;height:15px;border-radius:4px;background:linear-gradient(135deg,#6c8cff,#9b6cff);
+  flex:0 0 auto;display:grid;place-items:center;font-size:9px;font-weight:700;color:#fff;}
+.tab .tab-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.header{height:46px;flex:0 0 auto;display:flex;align-items:center;padding:0 18px;
+  border-bottom:1px solid var(--border);gap:10px;}
+.header .title{font-size:13.5px;font-weight:600;}
+.header .spacer{flex:1;}
+.header .root{font-family:var(--mono);font-size:11.5px;color:var(--text-dim);background:var(--bg-code);
+  padding:3px 8px;border-radius:6px;max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.icon-btn{height:28px;min-width:28px;padding:0 9px;border-radius:7px;border:none;background:transparent;
+  color:var(--text-soft);display:grid;place-items:center;cursor:pointer;font:600 12px var(--sans);}
+.icon-btn:hover{background:var(--bg-hover);color:var(--text);}
+.icon-btn.on{background:var(--bg-hover);color:var(--text);}
+
+@keyframes spin{to{transform:rotate(360deg);}}
+@keyframes pulse{0%,100%{opacity:.45;}50%{opacity:1;}}
+@keyframes rise{from{transform:translateY(6px);opacity:0;}}
+
+/* ============================================================
+   SHARED WIDGET ATOMS  (every paradigm renders the same bodies)
+   ============================================================ */
+.mini-spin{width:11px;height:11px;flex:0 0 auto;border:2px solid var(--border-strong);
+  border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--border-strong);flex:0 0 auto;}
+.dot.done{background:var(--green);} .dot.cur{background:var(--accent);animation:pulse 1.2s ease-in-out infinite;}
+.frac{font-family:var(--mono);font-size:11px;color:var(--text-dim);white-space:nowrap;}
+.cur{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.cur.dim{color:var(--text-dim);font-weight:400;}
+.line{display:flex;align-items:center;gap:9px;min-height:30px;padding:0 12px;font-size:12.5px;}
+.line .grow{margin-left:auto;}
+.wb{padding:6px 0 8px;}
+.ml-row{display:flex;align-items:baseline;gap:8px;padding:3px 12px;font-size:12.5px;color:var(--text-soft);}
+.ml-k{width:13px;flex:0 0 auto;color:var(--text-dim);text-align:center;}
+.ml-t{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ml-row.done .ml-t{color:var(--text-dim);text-decoration:line-through;}
+.ml-row.done .ml-k{color:var(--green);}
+.ml-row.cur .ml-t{color:var(--text);font-weight:600;}
+.ml-row.cur .ml-k{color:var(--accent);}
+.wg-btn{border:1px solid var(--border);background:var(--bg);color:var(--text-soft);border-radius:7px;
+  font:600 11.5px var(--sans);padding:4px 9px;cursor:pointer;}
+.wg-btn:hover{background:var(--bg-hover);color:var(--text);}
+.wg-btn.pri{background:var(--accent);border-color:var(--accent);color:#fff;}
+.wg-btn.pri:hover{filter:brightness(1.08);color:#fff;}
+
+/* stream (the transcript, re-used as content inside paradigms) */
+.stream{max-width:var(--col);margin:0 auto;padding:22px 24px 8px;}
+.turn{margin-bottom:18px;user-select:text;}
+.turn.user{display:flex;justify-content:flex-end;}
+.turn.user .bubble{background:var(--bg-user);border-radius:12px;padding:10px 14px;max-width:78%;
+  white-space:pre-wrap;word-break:break-word;}
+.turn.assistant{line-height:1.7;}
+.turn.system{color:var(--text-dim);font-size:12px;font-family:var(--mono);}
+.composerMini{border:1px solid var(--border-strong);border-radius:14px;background:var(--bg-elevated);
+  padding:10px 12px;color:var(--text-dim);font-size:12.5px;margin:14px auto 0;max-width:var(--col);}
+
+/* ============================================================
+   THE STAGE — where each paradigm draws itself
+   ============================================================ */
+#stage{flex:1;min-height:0;display:flex;flex-direction:column;position:relative;overflow:hidden;}
+#stage > .para{flex:1;min-height:0;display:flex;}
+
+/* ============================================================
+   PARADIGM 1 · ZONES  (fixed slots)
+   ============================================================ */
+.z-root{flex:1;display:flex;min-height:0;}
+.z-col{flex:1;display:flex;flex-direction:column;min-width:0;}
+.z-zone{display:flex;flex-direction:column;}
+.z-zone.l,.z-zone.r{flex:0 0 auto;width:0;}
+.z-zone.l.has,.z-zone.r.has{width:200px;}
+.z-zone.l{background:var(--bg-chrome);border-right:1px solid var(--border);}
+.z-zone.r{background:var(--bg-chrome);border-left:1px solid var(--border);}
+.z-zone.t,.z-zone.b{flex:0 0 auto;}
+.z-zone.t{border-bottom:1px solid var(--border);background:var(--bg-elevated);}
+.z-zone.b{border-top:1px solid var(--border);background:var(--bg-elevated);}
+.z-zone.hot{outline:1px dashed var(--accent);outline-offset:-3px;}
+.z-zone .ph{display:none;} .z-zone.empty .ph{display:grid;place-items:center;min-height:40px;
+  font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--text-dim);}
+.z-widget{display:flex;flex-direction:column;}
+.z-widget+.z-widget{border-top:1px solid var(--border);}
+.z-head{display:flex;align-items:center;gap:7px;padding:4px 10px;background:var(--bg-code);
+  border-bottom:1px solid var(--border);font-size:11px;color:var(--text-soft);}
+.z-head .g{color:var(--text-dim);cursor:grab;}
+.z-head .sp{flex:1;}
+.z-head .x{cursor:pointer;color:var(--text-dim);padding:0 3px;}
+.z-head .x:hover{color:var(--red);}
+.z-head select{font:10.5px var(--sans);border:1px solid var(--border);border-radius:5px;
+  background:var(--bg-elevated);color:var(--text-soft);padding:1px 3px;}
+
+/* ============================================================
+   PARADIGM 2 · DOCK  (tabbed, collapsible docks like an IDE)
+   ============================================================ */
+.d-root{flex:1;display:flex;min-height:0;background:var(--bg-chrome);}
+.d-dock{display:flex;flex-direction:column;flex:0 0 auto;border-right:1px solid var(--border);}
+.d-dock.right{border-right:none;border-left:1px solid var(--border);}
+.d-dock.w{width:240px;} .d-dock.collapsed{width:32px;}
+.d-dock.bottom{flex:1 1 auto;width:auto;border-top:1px solid var(--border);border-right:none;
+  flex-direction:row;}
+.d-tabs{display:flex;align-items:center;gap:2px;background:var(--bg-elevated);
+  border-bottom:1px solid var(--border);padding:2px;overflow-x:auto;}
+.d-dock.collapsed .d-tabs{border-bottom:none;}
+.d-tab{display:flex;align-items:center;gap:5px;padding:4px 8px;border-radius:6px;
+  font-size:11.5px;color:var(--text-dim);cursor:pointer;white-space:nowrap;}
+.d-tab:hover{background:var(--bg-hover);color:var(--text);}
+.d-tab.active{background:var(--bg-code);color:var(--text);font-weight:600;}
+.d-tab .x{font-size:11px;color:var(--text-dim);}
+.d-tab .x:hover{color:var(--red);}
+.d-collapse{margin-left:auto;color:var(--text-dim);cursor:pointer;padding:0 5px;font-size:12px;}
+.d-panel{flex:1;overflow-y:auto;overflow-x:hidden;background:var(--bg-elevated);min-height:0;}
+.d-dock.collapsed .d-panel{display:none;}
+.d-dock.collapsed .d-tab span.lbl{display:none;}
+.d-restore{writing-mode:vertical-rl;display:none;padding:8px 4px;font-size:11px;color:var(--text-dim);cursor:pointer;}
+.d-dock.collapsed .d-restore{display:block;}
+.d-empty{padding:18px;text-align:center;font-size:12px;color:var(--text-dim);font-style:italic;}
+.d-plus{border:1px dashed var(--border-strong);border-radius:7px;color:var(--text-dim);
+  font-size:11.5px;padding:4px 8px;cursor:pointer;background:transparent;margin:2px;}
+.d-plus:hover{border-color:var(--accent);color:var(--accent);}
+
+/* ============================================================
+   PARADIGM 3 · CANVAS  (freeform floating windows)
+   ============================================================ */
+.c-root{flex:1;position:relative;overflow:hidden;
+  background-image:radial-gradient(circle,var(--border-strong) 1px,transparent 1px);
+  background-size:22px 22px;background-color:var(--bg);}
+.c-win{position:absolute;background:var(--bg-elevated);border:1px solid var(--border-strong);
+  border-radius:10px;box-shadow:0 14px 34px -20px rgba(0,0,0,.55);display:flex;flex-direction:column;
+  overflow:hidden;min-width:160px;min-height:70px;}
+.c-win.focus{border-color:var(--accent);box-shadow:0 18px 40px -18px rgba(47,111,235,.5);}
+.c-bar{display:flex;align-items:center;gap:7px;padding:5px 9px;background:var(--bg-chrome);
+  border-bottom:1px solid var(--border);cursor:move;font-size:11.5px;color:var(--text-soft);}
+.c-bar .sp{flex:1;}
+.c-bar .x{cursor:pointer;padding:0 3px;color:var(--text-dim);}
+.c-bar .x:hover{color:var(--red);}
+.c-bd{flex:1;overflow:auto;min-height:0;}
+.c-resize{position:absolute;right:0;bottom:0;width:14px;height:14px;cursor:nwse-resize;
+  background:linear-gradient(135deg,transparent 50%,var(--border-strong) 50%);}
+.c-addbar{position:absolute;left:12px;bottom:12px;display:flex;gap:6px;flex-wrap:wrap;
+  background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:6px;
+  box-shadow:0 10px 26px -16px rgba(0,0,0,.5);max-width:420px;}
+
+/* ============================================================
+   PARADIGM 4 · GRID  (snapping dashboard cells)
+   ============================================================ */
+.g-root{flex:1;overflow-y:auto;padding:12px;}
+.g-grid{display:grid;grid-template-columns:repeat(12,1fr);gap:10px;max-width:1200px;margin:0 auto;}
+.g-cell{background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;
+  grid-column:span var(--sp,4);display:flex;flex-direction:column;overflow:hidden;min-height:110px;}
+.g-cell.hot{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--bg-elevated));}
+.g-cell.drag{opacity:.4;}
+.g-bar{display:flex;align-items:center;gap:6px;padding:5px 9px;border-bottom:1px solid var(--border);
+  font-size:11.5px;color:var(--text-soft);background:var(--bg-code);cursor:grab;}
+.g-bar .sp{flex:1;}
+.g-bar .x{cursor:pointer;color:var(--text-dim);padding:0 3px;}
+.g-bar .x:hover{color:var(--red);}
+.g-bar .span{cursor:pointer;color:var(--text-dim);font-family:var(--mono);font-size:12px;}
+.g-bar .span:hover{color:var(--accent);}
+.g-body{flex:1;overflow:auto;min-height:0;}
+.g-add{margin:10px auto;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;}
+
+/* ============================================================
+   PARADIGM 5 · LANES  (kanban-board of widget cards)
+   ============================================================ */
+.k-root{flex:1;display:flex;gap:10px;overflow-x:auto;padding:12px;background:var(--bg-chrome);}
+.k-lane{flex:0 0 260px;display:flex;flex-direction:column;background:var(--bg);border:1px solid var(--border);
+  border-radius:10px;overflow:hidden;}
+.k-lane.hot{border-color:var(--accent);}
+.k-lh{display:flex;align-items:center;gap:7px;padding:7px 10px;border-bottom:1px solid var(--border);
+  font-size:12px;font-weight:600;background:var(--bg-elevated);}
+.k-lh .n{margin-left:auto;font-family:var(--mono);font-size:10.5px;color:var(--text-dim);}
+.k-list{flex:1;overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:8px;min-height:60px;}
+.k-card{background:var(--bg-elevated);border:1px solid var(--border);border-radius:9px;overflow:hidden;
+  box-shadow:0 6px 16px -14px rgba(0,0,0,.5);}
+.k-card.drag{opacity:.4;}
+.k-ch{display:flex;align-items:center;gap:6px;padding:4px 8px;font-size:11px;color:var(--text-soft);
+  border-bottom:1px solid var(--border);cursor:grab;background:var(--bg-code);}
+.k-ch .sp{flex:1;} .k-ch .x{cursor:pointer;color:var(--text-dim);} .k-ch .x:hover{color:var(--red);}
+.k-empty{font-size:11.5px;color:var(--text-dim);font-style:italic;text-align:center;padding:14px;}
+
+/* ============================================================
+   PARADIGM 6 · ACCORDION  (single vertical stack, one open)
+   ============================================================ */
+.a-root{flex:1;overflow-y:auto;padding:14px;background:var(--bg);}
+.a-stack{max-width:640px;margin:0 auto;border:1px solid var(--border);border-radius:12px;overflow:hidden;
+  background:var(--bg-elevated);}
+.a-sec{border-top:1px solid var(--border);}
+.a-sec:first-child{border-top:none;}
+.a-hd{display:flex;align-items:center;gap:9px;padding:10px 14px;cursor:pointer;font-size:13px;}
+.a-hd:hover{background:var(--bg-hover);}
+.a-hd .car{color:var(--text-dim);font-size:10px;transition:transform .15s;}
+.a-sec.open .a-hd .car{transform:rotate(90deg);}
+.a-hd .sp{flex:1;}
+.a-hd .x{cursor:pointer;color:var(--text-dim);padding:0 3px;}
+.a-hd .x:hover{color:var(--red);}
+.a-bd{display:none;border-top:1px solid var(--border);}
+.a-sec.open .a-bd{display:block;animation:rise .15s ease;}
+.a-add{margin:14px auto 0;text-align:center;}
+
+/* ============================================================
+   PARADIGM 7 · WORKSPACE  (browser-style tab groups per region)
+   ============================================================ */
+.w-root{flex:1;display:flex;min-height:0;flex-direction:column;background:var(--bg-chrome);}
+.w-regions{flex:1;display:flex;min-height:0;}
+.w-reg{flex:1;display:flex;flex-direction:column;min-width:0;border-right:1px solid var(--border);}
+.w-reg:last-child{border-right:none;}
+.w-tabs{display:flex;align-items:center;background:var(--bg-elevated);border-bottom:1px solid var(--border);
+  padding:3px 3px 0;gap:2px;overflow-x:auto;}
+.w-tab{display:flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid transparent;border-bottom:none;
+  border-radius:8px 8px 0 0;font-size:12px;color:var(--text-dim);cursor:pointer;white-space:nowrap;}
+.w-tab:hover{background:var(--bg-hover);color:var(--text);}
+.w-tab.active{background:var(--bg);border-color:var(--border);color:var(--text);font-weight:600;}
+.w-tab .x{font-size:11px;} .w-tab .x:hover{color:var(--red);}
+.w-view{flex:1;overflow-y:auto;background:var(--bg);min-height:0;}
+.w-new{margin-left:auto;padding:6px 10px;color:var(--text-dim);cursor:pointer;font-size:14px;}
+.w-new:hover{color:var(--accent);}
+.w-reg-foot{border-top:1px solid var(--border);padding:5px;background:var(--bg-elevated);}
+
+/* ============================================================
+   PARADIGM 8 · SPOTLIGHT  (overlay launcher; widgets are toggled)
+   ============================================================ */
+.s-root{flex:1;position:relative;background:var(--bg);overflow:hidden;}
+.s-active{position:absolute;right:16px;top:16px;width:300px;display:flex;flex-direction:column;gap:8px;}
+.s-card{background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:11px;
+  overflow:hidden;box-shadow:0 14px 34px -20px rgba(0,0,0,.5);}
+.s-ch{display:flex;align-items:center;gap:7px;padding:5px 9px;background:var(--bg-chrome);
+  border-bottom:1px solid var(--border);font-size:11.5px;color:var(--text-soft);}
+.s-ch .sp{flex:1;} .s-ch .x{cursor:pointer;color:var(--text-dim);} .s-ch .x:hover{color:var(--red);}
+.s-scrim{position:absolute;inset:0;background:rgba(20,20,22,.35);backdrop-filter:blur(2px);
+  display:none;align-items:flex-start;justify-content:center;padding-top:12vh;z-index:5;}
+.s-scrim.on{display:flex;}
+.s-pal{width:420px;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:14px;
+  box-shadow:0 30px 70px -30px rgba(0,0,0,.7);overflow:hidden;}
+.s-in{width:100%;border:none;border-bottom:1px solid var(--border);padding:13px 16px;font:14px var(--sans);
+  background:transparent;color:var(--text);outline:none;}
+.s-list{max-height:300px;overflow-y:auto;padding:6px;}
+.s-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;font-size:13px;cursor:pointer;}
+.s-row:hover{background:var(--bg-hover);}
+.s-row .ico{width:22px;height:22px;border-radius:6px;background:var(--bg-code);display:grid;place-items:center;
+  color:var(--accent);font-size:12px;}
+.s-row .st{margin-left:auto;font-size:11px;color:var(--text-dim);}
+.s-row .on{color:var(--accent);font-weight:700;}
+
+/* ============================================================
+   PARADIGM 9 · SPLIT  (recursive panes + draggable dividers)
+   ============================================================ */
+.p-root{flex:1;display:flex;min-height:0;background:var(--bg-chrome);}
+.p-pane{display:flex;min-height:0;min-width:0;overflow:hidden;position:relative;}
+.p-pane.v{flex-direction:row;} .p-pane.h{flex-direction:column;}
+.p-leaf{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg-elevated);
+  border:1px solid var(--border);overflow:hidden;}
+.p-leaf-h{display:flex;align-items:center;gap:6px;padding:4px 8px;background:var(--bg-code);
+  border-bottom:1px solid var(--border);font-size:11px;color:var(--text-soft);}
+.p-leaf-h .sp{flex:1;} .p-leaf-h .x{cursor:pointer;color:var(--text-dim);} .p-leaf-h .x:hover{color:var(--red);}
+.p-leaf-b{flex:1;overflow:auto;min-height:0;}
+.p-div{gap:0;flex:0 0 auto;background:var(--border);position:relative;}
+.p-div.v{width:4px;cursor:col-resize;} .p-div.h{height:4px;cursor:row-resize;}
+.p-div:hover{background:var(--accent);}
+.p-splitbtn{cursor:pointer;color:var(--text-dim);padding:0 3px;}
+.p-splitbtn:hover{color:var(--accent);}
+
+/* ============================================================
+   PARADIGM 10 · NOTEBOOK  (document flow of blocks)
+   ============================================================ */
+.n-root{flex:1;overflow-y:auto;background:var(--bg);}
+.n-doc{max-width:680px;margin:0 auto;padding:26px 24px 60px;}
+.n-blk{display:flex;gap:8px;align-items:flex-start;border-radius:9px;padding:2px;position:relative;}
+.n-blk:hover{background:color-mix(in srgb,var(--accent) 4%,transparent);}
+.n-blk.drag{opacity:.4;}
+.n-gut{display:flex;align-items:center;gap:2px;flex:0 0 auto;width:34px;padding-top:6px;justify-content:flex-end;}
+.n-gut .h{color:var(--text-dim);cursor:grab;font-size:12px;opacity:0;}
+.n-blk:hover .n-gut .h{opacity:1;}
+.n-gut .x{color:var(--text-dim);cursor:pointer;font-size:12px;opacity:0;}
+.n-blk:hover .n-gut .x{opacity:1;}
+.n-gut .x:hover{color:var(--red);}
+.n-body{flex:1;min-width:0;}
+.n-txt{font-size:14.5px;line-height:1.7;}
+.n-h{font-size:19px;font-weight:700;letter-spacing:-.02em;margin:6px 0;}
+.n-widget{border:1px solid var(--border);border-radius:10px;overflow:hidden;background:var(--bg-elevated);margin:2px 0;}
+.n-wh{display:flex;align-items:center;gap:7px;padding:5px 9px;background:var(--bg-code);
+  border-bottom:1px solid var(--border);font-size:11.5px;color:var(--text-soft);}
+.n-wh .sp{flex:1;} .n-wh select{font:10.5px var(--sans);border:1px solid var(--border);border-radius:5px;
+  background:var(--bg-elevated);color:var(--text-soft);padding:1px 3px;}
+.n-addbar{display:flex;gap:6px;flex-wrap:wrap;justify-content:center;padding:18px 0;}
+
+/* ============================================================
+   HARNESS CHROME
+   ============================================================ */
+.hud{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:90;
+  display:flex;align-items:center;gap:7px;background:rgba(20,20,22,.93);color:#fff;
+  backdrop-filter:blur(14px);border-radius:999px;padding:6px 8px 6px 14px;
+  box-shadow:0 10px 30px -10px rgba(0,0,0,.6);font-size:12px;max-width:calc(100vw - 24px);
+  flex-wrap:wrap;justify-content:center;}
+.hud .idx{font-family:var(--mono);font-size:11px;opacity:.55;}
+.hud .name{font-weight:650;}
+.hud .pos{font-family:var(--mono);font-size:10px;text-transform:uppercase;letter-spacing:.06em;
+  opacity:.8;background:rgba(255,255,255,.12);padding:2px 7px;border-radius:999px;}
+.hud .sep{width:1px;height:20px;background:rgba(255,255,255,.18);}
+.hud button{border:0;background:transparent;color:#d8d8de;cursor:pointer;font:600 12px var(--sans);
+  padding:5px 9px;border-radius:999px;}
+.hud button:hover{background:rgba(255,255,255,.14);color:#fff;}
+.hud button.on{background:rgba(255,255,255,.2);color:#fff;}
+.hud .keys{font-family:var(--mono);font-size:11px;opacity:.5;padding-right:6px;}
+
+/* paradigm label banner (top-left, harness) */
+.pbanner{position:fixed;left:12px;bottom:12px;z-index:90;max-width:340px;
+  background:rgba(20,20,22,.9);color:#e8e8ec;backdrop-filter:blur(12px);border-radius:12px;
+  padding:9px 12px;font-size:11.5px;line-height:1.5;box-shadow:0 10px 30px -12px rgba(0,0,0,.6);}
+.pbanner b{display:block;font-size:12.5px;color:#fff;margin-bottom:2px;}
+</style>
+</head>
+<body>
+
+<div class="tabbar">
+  <div class="tab active">
+    <span class="tab-badge">b</span>
+    <span class="tab-title">blocks</span>
+    <span class="tab-close">×</span>
+  </div>
+</div>
+
+<div class="header">
+  <span class="title">blocks</span>
+  <span class="root">~/Projects/blocks</span>
+  <span class="spacer"></span>
+  <button class="icon-btn" id="resetBtn">Reset</button>
+  <button class="icon-btn" id="themeBtn">Dark</button>
+</div>
+
+<div id="stage"></div>
+
+<div class="pbanner" id="banner"><b>Zones</b><span id="bannerNote"></span></div>
+
+<div class="hud">
+  <span class="name" id="hudName">Zones</span>
+  <span class="pos" id="hudPos">slots</span>
+  <span class="sep"></span>
+  <button id="prev">‹</button>
+  <button id="next">›</button>
+  <span class="sep"></span>
+  <button id="themeBtn2">Dark</button>
+  <span class="keys">← → · 1–0 · R</span>
+</div>
+
+<script>
+/* ============================================================
+   SHARED DATA + WIDGET CATALOG
+   Every paradigm renders widget bodies from here, so the SAME
+   widgets appear in all ten interfaces.
+   ============================================================ */
+const TODOS = [
+  { content:'Scaffold the Go module and CLI entrypoint', status:'completed' },
+  { content:'Wire the event broker between server and UI', status:'completed' },
+  { content:'Add streaming tool-call renderer', status:'in_progress', activeForm:'Rendering streaming tool calls' },
+  { content:'Persist sessions to disk', status:'pending' },
+  { content:'Build permission prompts', status:'pending' },
+  { content:'Theme pass + keyboard shortcuts', status:'pending' },
+  { content:'Ship first signed macOS build', status:'pending' }
+];
+const DEMO = {
+  changed:[ {path:'core/internal/web/app.js',add:34,del:6},
+            {path:'core/internal/web/style.css',add:52,del:0},
+            {path:'core/internal/server/events.go',add:3,del:1} ],
+  usage:{ inTok:18240, outTok:4210, cost:0.42 },
+  log:['go test ./internal/...   ok','gofmt -l .               clean','git status --short       3 files'],
+  notes:'Zones are declared once; widgets bind to them by id.'
+};
+
+const esc = (s) => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const short = (s,n) => { s=String(s); return s.length>n ? s.slice(0,n-1)+'…' : s; };
+const mkId = (p) => (p||'w')+Math.random().toString(36).slice(2,7);
+const doneN = () => TODOS.filter(t=>t.status==='completed').length;
+const pct = () => Math.round(doneN()/TODOS.length*100);
+const curTodo = () => TODOS.find(t=>t.status==='in_progress');
+const curLabel = () => { const c=curTodo(); return c?(c.activeForm||c.content):'All tasks complete'; };
+const markOf = (t) => t.status==='completed'?'✓':t.status==='in_progress'?'▸':'○';
+const labelOf = (t) => t.status==='in_progress'?(t.activeForm||t.content):t.content;
+
+/* widget catalog: name, icon, states, body renderer */
+const CATALOG = {
+  plan:{
+    name:'Plan', icon:'☑', states:['summary','list','empty'],
+    body(state){
+      if(state==='empty') return `<div class="wb"><div class="line"><span class="cur dim">No plan yet — appears when the model tracks work</span></div></div>`;
+      const head=`<div class="line"><span class="mini-spin"></span><span class="cur">${esc(curLabel())}</span><span class="frac grow">${doneN()}/${TODOS.length}</span></div>`;
+      if(state==='summary') return `<div class="wb">${head}</div>`;
+      const rows=TODOS.map(t=>`<div class="ml-row ${t.status}"><span class="ml-k">${markOf(t)}</span><span class="ml-t">${esc(labelOf(t))}</span></div>`).join('');
+      return `<div class="wb">${head}${rows}</div>`;
+    }
+  },
+  activity:{
+    name:'Activity', icon:'◐', states:['running','idle'],
+    body(state){
+      if(state==='idle') return `<div class="wb"><div class="line"><span class="dot"></span><span class="cur dim">Idle</span></div></div>`;
+      return `<div class="wb"><div class="line"><span class="mini-spin"></span><span class="cur">Rendering streaming tool calls</span><span class="frac grow">4.1s</span></div></div>`;
+    }
+  },
+  files:{
+    name:'Changed files', icon:'✎', states:['summary','list','empty'],
+    body(state){
+      if(state==='empty') return `<div class="wb"><div class="line"><span class="cur dim">No changes</span></div></div>`;
+      if(state==='summary'){ const a=DEMO.changed.reduce((x,f)=>x+f.add,0), d=DEMO.changed.reduce((x,f)=>x+f.del,0);
+        return `<div class="wb"><div class="line"><span class="cur">${DEMO.changed.length} files changed</span><span class="frac grow">+${a} −${d}</span></div></div>`; }
+      const rows=DEMO.changed.map(f=>`<div class="ml-row"><span class="ml-k">✎</span><span class="ml-t" style="font-family:var(--mono);font-size:11.5px">${esc(short(f.path,24))}</span><span style="margin-left:auto;font-family:var(--mono);font-size:10.5px"><span style="color:var(--green)">+${f.add}</span> <span style="color:var(--red)">−${f.del}</span></span></div>`).join('');
+      return `<div class="wb">${rows}</div>`;
+    }
+  },
+  usage:{
+    name:'Token usage', icon:'◔', states:['summary','bars','empty'],
+    body(state){
+      if(state==='empty') return `<div class="wb"><div class="line"><span class="cur dim">No usage yet</span></div></div>`;
+      const u=DEMO.usage;
+      if(state==='bars'){ const bar=(l,v,col)=>`<div style="padding:4px 12px"><div style="display:flex;gap:8px;font-size:11.5px"><span>${l}</span><span class="frac" style="margin-left:auto">${v.toLocaleString()}</span></div><div style="height:4px;border-radius:3px;background:var(--bg-code);overflow:hidden;margin-top:4px"><i style="display:block;height:100%;width:${Math.min(100,v/24000*100)}%;background:${col}"></i></div></div>`;
+        return `<div class="wb">${bar('Input',u.inTok,'var(--accent)')}${bar('Output',u.outTok,'var(--green)')}</div>`; }
+      return `<div class="wb"><div class="line"><span class="cur">$${u.cost.toFixed(2)}</span><span class="frac grow">${((u.inTok+u.outTok)/1000).toFixed(1)}k tok</span></div></div>`;
+    }
+  },
+  terminal:{
+    name:'Command log', icon:'⌘', states:['summary','list','empty'],
+    body(state){
+      if(state==='empty') return `<div class="wb"><div class="line"><span class="cur dim">No commands run</span></div></div>`;
+      if(state==='summary') return `<div class="wb"><div class="line"><span class="cur">${DEMO.log.length} commands</span><span class="frac grow">all ok</span></div></div>`;
+      const rows=DEMO.log.map(l=>`<div class="ml-row"><span class="ml-k" style="color:var(--green)">✓</span><span class="ml-t" style="font-family:var(--mono);font-size:11px">${esc(l)}</span></div>`).join('');
+      return `<div class="wb">${rows}</div>`;
+    }
+  },
+  notes:{
+    name:'Scratchpad', icon:'✐', states:['summary','full','empty'],
+    body(state){
+      if(state==='empty') return `<div class="wb"><div class="line"><span class="cur dim">Empty note</span></div></div>`;
+      if(state==='summary') return `<div class="wb"><div class="line"><span class="cur">${esc(short(DEMO.notes,30))}</span></div></div>`;
+      return `<div class="wb" style="padding:8px 12px;font-size:12px;color:var(--text-soft);line-height:1.55">${esc(DEMO.notes)}</div>`;
+    }
+  }
+};
+const TYPES = Object.keys(CATALOG);
+const bodyOf = (type, state) => (CATALOG[type]||CATALOG.plan).body(state || CATALOG[type].states[0]);
+
+/* the transcript block, embedded by several paradigms */
+const STREAM = `
+  <div class="stream">
+    <div class="turn system">session · ~/Projects/blocks</div>
+    <div class="turn user"><div class="bubble">build a composable interface</div></div>
+    <div class="turn assistant">Ten different composition models below — same widgets, radically different ways to arrange them.</div>
+    <div class="composerMini">Ask anything, / for commands, @ for context…</div>
+  </div>`;
+
+const $ = (id) => document.getElementById(id);
+const stage = $('stage');
+
+/* ============================================================
+   PARADIGM DEFINITIONS
+   Each: { name, tag, note, mount() → sets stage.innerHTML + wires }
+   ============================================================ */
+const PARADIGMS = [];
+
+/* ------------------------------------------------------------
+   1 · ZONES — fixed named slots; widgets drag into a slot
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Zones', tag:'slots',
+  note:'The shell declares named slots (left/top/bottom/right). Widgets drag into whichever slot accepts them.',
+  mount(){
+    const zones=[{id:'left',cls:'l',on:false},{id:'top',cls:'t',on:true},{id:'bottom',cls:'b',on:true},{id:'right',cls:'r',on:true}];
+    let layout=[
+      {id:mkId('z'),type:'plan',zone:'top',state:'summary'},
+      {id:mkId('z'),type:'activity',zone:'top',state:'running'},
+      {id:mkId('z'),type:'files',zone:'right',state:'list'},
+      {id:mkId('z'),type:'terminal',zone:'bottom',state:'list'}
+    ];
+    stage.innerHTML=`<div class="para z-root" id="zroot">
+      <div class="z-zone l" data-zone="left"></div>
+      <div class="z-col">
+        <div class="z-zone t" data-zone="top"></div>
+        <div class="scroll" style="flex:1;overflow-y:auto">${STREAM}</div>
+        <div class="z-zone b" data-zone="bottom"></div>
+      </div>
+      <div class="z-zone r" data-zone="right"></div>
+    </div>`;
+
+    function draw(){
+      zones.forEach(z=>{
+        const el=stage.querySelector(`.z-zone[data-zone="${z.id}"]`);
+        const here=layout.filter(w=>w.zone===z.id);
+        el.classList.toggle('has',here.length>0);
+        el.classList.toggle('empty',here.length===0);
+        el.innerHTML = here.map(w=>{
+          const def=CATALOG[w.type];
+          const opts=def.states.map(s=>`<option ${s===w.state?'selected':''}>${s}</option>`).join('');
+          return `<div class="z-widget" data-id="${w.id}" draggable="true">
+            <div class="z-head"><span class="g">⠿</span><span>${def.icon} ${def.name}</span>
+              <span class="sp"></span><select class="st">${opts}</select><span class="x">✕</span></div>
+            ${def.body(w.state)}</div>`;
+        }).join('') + `<span class="ph">${z.id}</span>`;
+      });
+      // wire
+      stage.querySelectorAll('.z-widget').forEach(el=>{
+        const id=el.dataset.id;
+        el.querySelector('.st').onchange=(e)=>setState(id,e.target.value);
+        el.querySelector('.x').onclick=()=>{layout=layout.filter(w=>w.id!==id);draw();};
+        el.addEventListener('dragstart',(e)=>{dragZ=id;e.dataTransfer.effectAllowed='move';});
+      });
+      stage.querySelectorAll('.z-zone').forEach(el=>{
+        el.ondragover=(e)=>{ if(!dragZ) return; e.preventDefault(); el.classList.add('hot'); };
+        el.ondragleave=()=>el.classList.remove('hot');
+        el.ondrop=(e)=>{ e.preventDefault(); el.classList.remove('hot');
+          const w=layout.find(x=>x.id===dragZ); if(w){ w.zone=el.dataset.zone; draw(); } dragZ=null; };
+      });
+      // add bar
+      if(!stage.querySelector('.z-add')){
+        const bar=document.createElement('div');
+        bar.className='z-add';
+        bar.style.cssText='position:absolute;right:12px;bottom:12px;display:flex;gap:6px;background:var(--bg-elevated);border:1px solid var(--border);border-radius:10px;padding:6px;box-shadow:0 10px 26px -16px rgba(0,0,0,.5)';
+        bar.innerHTML=TYPES.map(t=>`<button class="wg-btn" data-add="${t}">+ ${CATALOG[t].icon}</button>`).join('');
+        stage.querySelector('.z-root').appendChild(bar);
+        bar.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{
+          const t=b.dataset.add; layout.push({id:mkId('z'),type:t,zone:'left',state:CATALOG[t].states[0]}); draw();
+        });
+      }
+    }
+    let dragZ=null;
+    const setState=(id,s)=>{const w=layout.find(x=>x.id===id);if(w){w.state=s;draw();}};
+    draw();
+  }
+});
+
+/* ------------------------------------------------------------
+   2 · DOCK — IDE-style tabbed, collapsible docks
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Dock', tag:'panels',
+  note:'Widgets dock as tabs into resizable panels. Panels collapse to a spine and re-open; tabs share one panel.',
+  mount(){
+    let docks=[
+      {id:'d1',side:'left',w:240,collapsed:false,tabs:['plan','files'],active:0},
+      {id:'d2',side:'right',w:240,collapsed:false,tabs:['usage'],active:0},
+      {id:'d3',side:'bottom',w:0,collapsed:false,tabs:['terminal'],active:0}
+    ];
+    stage.innerHTML=`<div class="para d-root">
+      <div class="d-dock w" data-d="d1"></div>
+      <div class="scroll" style="flex:1;overflow-y:auto">${STREAM}</div>
+      <div class="d-dock right w" data-d="d2"></div>
+      <div class="d-dock bottom" data-d="d3" style="flex:0 0 150px;width:auto"></div>
+    </div>`;
+    // bottom dock spans full width: restructure
+    const root=stage.querySelector('.d-root');
+    root.style.flexWrap='wrap';
+
+    function draw(){
+      docks.forEach(dk=>{
+        const el=stage.querySelector(`[data-d="${dk.id}"]`);
+        el.classList.toggle('collapsed',dk.collapsed);
+        if(dk.side!=='bottom') el.style.width = dk.collapsed?'32px':dk.w+'px';
+        if(dk.side==='bottom') el.style.flex = dk.collapsed?'0 0 30px':'0 0 150px';
+        const tabs=dk.tabs.map((t,i)=>{
+          const def=CATALOG[t];
+          return `<div class="d-tab ${i===dk.active?'active':''}" data-i="${i}">
+            <span>${def.icon}</span><span class="lbl">${def.name}</span><span class="x" data-x="${i}">✕</span></div>`;
+        }).join('');
+        const plus=`<button class="d-plus" data-plus="${dk.id}">+</button>`;
+        const coll=`<span class="d-collapse" data-coll="${dk.id}">${dk.collapsed?'»':'«'}</span>`;
+        const activeType=dk.tabs[dk.active];
+        const body = activeType ? bodyForDock(activeType) : `<div class="d-empty">No tabs — click + to add a widget</div>`;
+        el.innerHTML=`
+          <div class="d-tabs">${tabs}${plus}${coll}</div>
+          <div class="d-panel">${body}</div>
+          <div class="d-restore">${dk.collapsed ? CATALOG[activeType]?.name || 'panel' : ''}</div>`;
+      });
+      // wire
+      stage.querySelectorAll('.d-tab').forEach(t=>{
+        t.onclick=(e)=>{ if(e.target.dataset.x!=null) return;
+          const dk=docks.find(d=>d.id===t.closest('[data-d]').dataset.d); dk.active=+t.dataset.i; draw(); };
+      });
+      stage.querySelectorAll('.d-tab .x').forEach(x=>{
+        x.onclick=(e)=>{ e.stopPropagation();
+          const dk=docks.find(d=>d.id===x.closest('[data-d]').dataset.d);
+          dk.tabs.splice(+x.dataset.x,1); dk.active=0; draw(); };
+      });
+      stage.querySelectorAll('[data-plus]').forEach(b=>b.onclick=()=>addToDock(b.dataset.plus));
+      stage.querySelectorAll('[data-coll]').forEach(b=>b.onclick=()=>{
+        const dk=docks.find(d=>d.id===b.dataset.coll); dk.collapsed=!dk.collapsed; draw(); });
+    }
+    function bodyForDock(type){
+      const def=CATALOG[type];
+      const st = def.states.includes('list')?'list':def.states[0];
+      return def.body(st);
+    }
+    function addToDock(id){
+      const remaining=TYPES.filter(t=>!docks.some(d=>d.tabs.includes(t)));
+      const pick=remaining[0]||TYPES[0];
+      const dk=docks.find(d=>d.id===id); dk.tabs.push(pick); dk.active=dk.tabs.length-1; draw();
+    }
+    draw();
+  }
+});
+
+/* ------------------------------------------------------------
+   3 · CANVAS — freeform draggable/resizable windows
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Canvas', tag:'freeform',
+  note:'Windows float at absolute positions over a dotted canvas. Drag by the title bar, resize from the corner, click to focus.',
+  mount(){
+    let wins=[
+      {id:mkId('c'),type:'plan',x:40,y:30,w:300,state:'list',z:1},
+      {id:mkId('c'),type:'files',x:380,y:60,w:240,state:'list',z:2},
+      {id:mkId('c'),type:'activity',x:60,y:250,w:260,state:'running',z:3},
+      {id:mkId('c'),type:'usage',x:380,y:290,w:240,state:'bars',z:4}
+    ];
+    let zTop=5, focusId=null;
+    stage.innerHTML=`<div class="para c-root" id="croot">
+      <div class="c-addbar">${TYPES.map(t=>`<button class="wg-btn" data-add="${t}">+ ${CATALOG[t].icon} ${CATALOG[t].name}</button>`).join('')}</div>
+    </div>`;
+    const root=stage.querySelector('#croot');
+
+    function draw(){
+      root.querySelectorAll('.c-win').forEach(e=>e.remove());
+      wins.forEach(w=>{
+        const def=CATALOG[w.type];
+        const opts=def.states.map(s=>`<option ${s===w.state?'selected':''}>${s}</option>`).join('');
+        const el=document.createElement('div');
+        el.className='c-win'+(focusId===w.id?' focus':'');
+        el.style.cssText=`left:${w.x}px;top:${w.y}px;width:${w.w}px;z-index:${w.z}`;
+        el.innerHTML=`<div class="c-bar"><span>${def.icon} ${def.name}</span><span class="sp"></span>
+          <select class="st" style="font:10.5px var(--sans);border:1px solid var(--border);border-radius:5px;background:var(--bg-elevated);color:var(--text-soft);padding:1px 3px">${opts}</select>
+          <span class="x">✕</span></div>
+          <div class="c-bd">${def.body(w.state)}</div><div class="c-resize"></div>`;
+        root.appendChild(el);
+        el.onmousedown=()=>{ focusId=w.id; w.z=zTop++; markFocus(); };
+        el.querySelector('.st').onchange=(e)=>{w.state=e.target.value;draw();};
+        el.querySelector('.st').onmousedown=(e)=>e.stopPropagation();
+        el.querySelector('.x').onclick=()=>{wins=wins.filter(x=>x.id!==w.id);draw();};
+        // drag
+        const bar=el.querySelector('.c-bar');
+        bar.onmousedown=(e)=>{
+          if(e.target.tagName==='SELECT'||e.target.classList.contains('x')) return;
+          focusId=w.id; w.z=zTop++; markFocus();
+          const sx=e.clientX, sy=e.clientY, ox=w.x, oy=w.y;
+          const mv=(ev)=>{ w.x=Math.max(0,ox+ev.clientX-sx); w.y=Math.max(0,oy+ev.clientY-sy);
+            el.style.left=w.x+'px'; el.style.top=w.y+'px'; };
+          const up=()=>{ document.removeEventListener('mousemove',mv); document.removeEventListener('mouseup',up); };
+          document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up);
+          e.preventDefault();
+        };
+        // resize
+        el.querySelector('.c-resize').onmousedown=(e)=>{
+          const sx=e.clientX, ow=w.w;
+          const mv=(ev)=>{ w.w=Math.max(160,ow+ev.clientX-sx); el.style.width=w.w+'px'; };
+          const up=()=>{ document.removeEventListener('mousemove',mv); document.removeEventListener('mouseup',up); };
+          document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up);
+          e.stopPropagation(); e.preventDefault();
+        };
+      });
+    }
+    function markFocus(){ root.querySelectorAll('.c-win').forEach(e=>e.classList.remove('focus'));
+      const f=root.querySelector('.c-win'); wins.forEach(w=>{ const el=wins&&null; });
+      draw(); }
+    root.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{
+      const t=b.dataset.add;
+      wins.push({id:mkId('c'),type:t,x:60+wins.length*26,y:40+wins.length*24,w:260,state:CATALOG[t].states[0],z:zTop++});
+      draw();
+    });
+    draw();
+  }
+});
+
+/* ------------------------------------------------------------
+   4 · GRID — snapping dashboard cells with span resize
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Grid', tag:'snap',
+  note:'A 12-column dashboard grid. Cells snap in place; drag to swap cells, click the span control to widen a cell.',
+  mount(){
+    let cells=[
+      {id:mkId('g'),type:'activity',span:12,state:'running'},
+      {id:mkId('g'),type:'plan',span:6,state:'list'},
+      {id:mkId('g'),type:'files',span:6,state:'list'},
+      {id:mkId('g'),type:'usage',span:4,state:'bars'},
+      {id:mkId('g'),type:'terminal',span:4,state:'list'},
+      {id:mkId('g'),type:'notes',span:4,state:'full'}
+    ];
+    stage.innerHTML=`<div class="para g-root"><div class="g-grid" id="ggrid"></div><div class="g-add" id="gadd"></div></div>`;
+    function draw(){
+      const g=stage.querySelector('#ggrid');
+      g.innerHTML=cells.map(c=>{
+        const def=CATALOG[c.type];
+        const opts=def.states.map(s=>`<option ${s===c.state?'selected':''}>${s}</option>`).join('');
+        return `<div class="g-cell" data-id="${c.id}" draggable="true" style="--sp:${c.span}">
+          <div class="g-bar"><span>${def.icon} ${def.name}</span><span class="sp"></span>
+            <span class="span" title="cycle width">${c.span}/12</span>
+            <select class="st" style="font:10.5px var(--sans);border:1px solid var(--border);border-radius:5px;background:var(--bg-elevated);color:var(--text-soft);padding:1px 3px">${opts}</select>
+            <span class="x">✕</span></div>
+          <div class="g-body">${def.body(c.state)}</div></div>`;
+      }).join('');
+      stage.querySelectorAll('.g-cell').forEach(el=>{
+        const id=el.dataset.id;
+        el.querySelector('.st').onchange=(e)=>{setC(id,x=>x.state=e.target.value);};
+        el.querySelector('.x').onclick=()=>{cells=cells.filter(c=>c.id!==id);draw();};
+        el.querySelector('.span').onclick=()=>{setC(id,c=>c.span=c.span>=8?3:c.span+3);};
+        el.addEventListener('dragstart',(e)=>{dragG=id;el.classList.add('drag');e.dataTransfer.effectAllowed='move';});
+        el.addEventListener('dragend',()=>el.classList.remove('drag'));
+        el.addEventListener('dragover',(e)=>{ if(!dragG||dragG===id)return; e.preventDefault(); el.classList.add('hot'); });
+        el.addEventListener('dragleave',()=>el.classList.remove('hot'));
+        el.addEventListener('drop',(e)=>{ e.preventDefault(); el.classList.remove('hot');
+          const a=cells.findIndex(c=>c.id===dragG), b=cells.findIndex(c=>c.id===id);
+          if(a>-1&&b>-1){ [cells[a],cells[b]]=[cells[b],cells[a]]; draw(); } dragG=null; });
+      });
+      const add=stage.querySelector('#gadd');
+      add.innerHTML=TYPES.map(t=>`<button class="wg-btn" data-add="${t}">+ ${CATALOG[t].name}</button>`).join('');
+      add.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{
+        cells.push({id:mkId('g'),type:b.dataset.add,span:4,state:CATALOG[b.dataset.add].states[0]}); draw(); });
+    }
+    let dragG=null;
+    const setC=(id,fn)=>{const c=cells.find(x=>x.id===id);if(c){fn(c);draw();}};
+    draw();
+  }
+});
+
+/* ------------------------------------------------------------
+   5 · LANES — kanban board; lanes hold widget cards
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Lanes', tag:'kanban',
+  note:'Widgets are cards in vertical lanes (e.g. Now / Next / Later). Drag a card between lanes to re-prioritise it.',
+  mount(){
+    let lanes=[
+      {id:'now',title:'Now',cards:['plan','activity']},
+      {id:'next',title:'Next',cards:['files','terminal']},
+      {id:'later',title:'Later',cards:['usage','notes']}
+    ];
+    stage.innerHTML=`<div class="para k-root" id="kroot"></div>`;
+    function draw(){
+      const r=stage.querySelector('#kroot');
+      r.innerHTML=lanes.map(l=>`
+        <div class="k-lane" data-lane="${l.id}">
+          <div class="k-lh">${l.title}<span class="n">${l.cards.length}</span></div>
+          <div class="k-list">${ l.cards.length? l.cards.map(t=>{
+            const def=CATALOG[t];
+            const st=def.states.includes('list')?'list':def.states[0];
+            return `<div class="k-card" data-type="${t}" draggable="true">
+              <div class="k-ch"><span>${def.icon} ${def.name}</span><span class="sp"></span><span class="x">✕</span></div>
+              ${def.body(st)}</div>`;
+          }).join('') : `<div class="k-empty">drop a widget here</div>` }</div>
+        </div>`).join('');
+      r.querySelectorAll('.k-card').forEach(card=>{
+        const type=card.dataset.type;
+        card.querySelector('.x').onclick=()=>{ lanes.forEach(l=>l.cards=l.cards.filter(c=>c!==type)); draw(); };
+        card.addEventListener('dragstart',(e)=>{ dragK=type; card.classList.add('drag'); e.dataTransfer.effectAllowed='move'; });
+        card.addEventListener('dragend',()=>card.classList.remove('drag'));
+      });
+      r.querySelectorAll('.k-lane').forEach(lane=>{
+        lane.ondragover=(e)=>{ if(!dragK)return; e.preventDefault(); lane.classList.add('hot'); };
+        lane.ondragleave=()=>lane.classList.remove('hot');
+        lane.ondrop=(e)=>{ e.preventDefault(); lane.classList.remove('hot');
+          const id=lane.dataset.lane;
+          lanes.forEach(l=>l.cards=l.cards.filter(c=>c!==dragK));
+          lanes.find(l=>l.id===id).cards.push(dragK);
+          draw(); dragK=null; };
+      });
+      // add bar
+      if(!r.querySelector('.k-addcard')){
+        const missing=TYPES.filter(t=>!lanes.some(l=>l.cards.includes(t)));
+        const bar=document.createElement('div');
+        bar.className='k-addcard';
+        bar.style.cssText='flex:0 0 200px;display:flex;flex-direction:column;gap:6px;padding:8px;background:var(--bg);border:1px dashed var(--border-strong);border-radius:10px;height:fit-content';
+        bar.innerHTML=`<div style="font:10px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--text-dim)">catalog</div>`
+          + (missing.length? missing.map(t=>`<button class="wg-btn" data-add="${t}">+ ${CATALOG[t].icon} ${CATALOG[t].name}</button>`).join('')
+             : `<div class="k-empty">all placed</div>`);
+        r.appendChild(bar);
+        bar.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{
+          lanes[0].cards.push(b.dataset.add); draw(); });
+      }
+    }
+    let dragK=null;
+    draw();
+  }
+});
+
+/* ------------------------------------------------------------
+   6 · ACCORDION — single stack, one section open at a time
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Accordion', tag:'stack',
+  note:'One vertical stack of collapsible sections. Opening one closes the rest — a single-focus layout with no sidebars.',
+  mount(){
+    let secs=[
+      {id:mkId('a'),type:'plan',open:true,state:'list'},
+      {id:mkId('a'),type:'files',open:false,state:'list'},
+      {id:mkId('a'),type:'usage',open:false,state:'bars'},
+      {id:mkId('a'),type:'terminal',open:false,state:'list'},
+      {id:mkId('a'),type:'notes',open:false,state:'full'}
+    ];
+    stage.innerHTML=`<div class="para a-root"><div>
+      <div class="a-stack" id="astack"></div>
+      <div class="a-add" id="aadd"></div></div></div>`;
+    function draw(){
+      stage.querySelector('#astack').innerHTML=secs.map(s=>{
+        const def=CATALOG[s.type];
+        return `<div class="a-sec ${s.open?'open':''}" data-id="${s.id}">
+          <div class="a-hd"><span class="car">▸</span><span>${def.icon} ${def.name}</span>
+            <span class="sp"></span><span class="x">✕</span></div>
+          <div class="a-bd">${def.body(s.state)}</div></div>`;
+      }).join('');
+      stage.querySelectorAll('.a-sec').forEach(el=>{
+        const id=el.dataset.id;
+        el.querySelector('.a-hd').onclick=(e)=>{ if(e.target.classList.contains('x'))return;
+          secs.forEach(s=>s.open=(s.id===id && !s.open) ? true : (s.id===id?false:false));
+          const me=secs.find(s=>s.id===id); me.open=!me.open;
+          if(me.open) secs.forEach(s=>{ if(s.id!==id) s.open=false; });
+          draw(); };
+        el.querySelector('.x').onclick=(e)=>{ e.stopPropagation(); secs=secs.filter(s=>s.id!==id); draw(); };
+      });
+      const add=stage.querySelector('#aadd');
+      add.innerHTML=TYPES.map(t=>`<button class="wg-btn" data-add="${t}">+ ${CATALOG[t].name}</button>`).join('');
+      add.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{
+        secs.push({id:mkId('a'),type:b.dataset.add,open:false,state:CATALOG[b.dataset.add].states[0]}); draw(); });
+    }
+    draw();
+  }
+});
+
+/* ------------------------------------------------------------
+   7 · WORKSPACE — tab groups per region (multi-column browsers)
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Workspace', tag:'tabs',
+  note:'Each region is its own tab group, browser-style. Split the workspace into columns and run a different widget set in each.',
+  mount(){
+    let regions=[
+      {id:'r1',tabs:['plan'],active:0},
+      {id:'r2',tabs:['files','usage'],active:0}
+    ];
+    stage.innerHTML=`<div class="para w-root"><div class="w-regions" id="wregions"></div></div>`;
+    function draw(){
+      const box=stage.querySelector('#wregions');
+      box.innerHTML=regions.map(r=>`
+        <div class="w-reg" data-r="${r.id}">
+          <div class="w-tabs">${r.tabs.map((t,i)=>`
+            <div class="w-tab ${i===r.active?'active':''}" data-i="${i}">
+              <span>${CATALOG[t].icon}</span><span>${CATALOG[t].name}</span><span class="x" data-x="${i}">✕</span></div>`).join('')}
+            <span class="w-new" data-new="${r.id}">＋</span></div>
+          <div class="w-view">${ r.tabs.length? CATALOG[r.tabs[r.active]].body(CATALOG[r.tabs[r.active]].states.includes('list')?'list':CATALOG[r.tabs[r.active]].states[0]) : `<div class="d-empty">No tabs open</div>` }</div>
+          <div class="w-reg-foot"><button class="wg-btn" data-split="${r.id}">Split →</button></div>
+        </div>`).join('');
+      box.querySelectorAll('.w-tab').forEach(t=>{
+        t.onclick=(e)=>{ if(e.target.dataset.x!=null)return;
+          const r=regions.find(r=>r.id===t.closest('[data-r]').dataset.r); r.active=+t.dataset.i; draw(); };
+      });
+      box.querySelectorAll('.w-tab .x').forEach(x=>{
+        x.onclick=(e)=>{ e.stopPropagation();
+          const r=regions.find(r=>r.id===x.closest('[data-r]').dataset.r);
+          r.tabs.splice(+x.dataset.x,1); r.active=0; draw(); };
+      });
+      box.querySelectorAll('[data-new]').forEach(b=>b.onclick=()=>{
+        const r=regions.find(r=>r.id===b.dataset.new);
+        const missing=TYPES.filter(t=>!regions.some(x=>x.tabs.includes(t)));
+        const pick=missing[0]||TYPES[0];
+        r.tabs.push(pick); r.active=r.tabs.length-1; draw(); });
+      box.querySelectorAll('[data-split]').forEach(b=>b.onclick=()=>{
+        if(regions.length>=3) return;
+        const missing=TYPES.filter(t=>!regions.some(x=>x.tabs.includes(t)));
+        regions.push({id:mkId('r'),tabs:[missing[0]||TYPES[0]],active:0}); draw(); });
+    }
+    draw();
+  }
+});
+
+/* ------------------------------------------------------------
+   8 · SPOTLIGHT — no persistent layout; a launcher toggles widgets
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Spotlight', tag:'overlay',
+  note:'There is no layout at all — widgets are dormant until summoned. A palette toggles which ones float over the content.',
+  mount(){
+    let on=['plan','activity'];
+    stage.innerHTML=`<div class="para s-root">
+      <div class="scroll" style="height:100%;overflow-y:auto">${STREAM}</div>
+      <div class="s-active" id="sactive"></div>
+      <div class="s-scrim" id="sscrim">
+        <div class="s-pal">
+          <input class="s-in" id="sin" placeholder="Toggle widgets… (type to filter, ⏎ to toggle)">
+          <div class="s-list" id="slist"></div>
+        </div>
+      </div>
+      <button class="wg-btn pri" id="sopen" style="position:absolute;left:16px;top:16px">◐ Widgets</button>
+    </div>`;
+    function drawActive(){
+      stage.querySelector('#sactive').innerHTML=on.map(t=>{
+        const def=CATALOG[t];
+        const st=def.states[0];
+        return `<div class="s-card"><div class="s-ch"><span>${def.icon} ${def.name}</span><span class="sp"></span>
+          <span class="x" data-off="${t}">✕</span></div>${def.body(def.states.includes('list')?'list':st)}</div>`;
+      }).join('') || `<div class="d-empty" style="background:var(--bg-elevated);border:1px dashed var(--border-strong);border-radius:10px">No widgets summoned</div>`;
+      stage.querySelectorAll('[data-off]').forEach(b=>b.onclick=()=>{
+        on=on.filter(x=>x!==b.dataset.off); drawActive(); });
+    }
+    function drawList(q){
+      const list=stage.querySelector('#slist');
+      const items=TYPES.filter(t=>CATALOG[t].name.toLowerCase().includes((q||'').toLowerCase()));
+      list.innerHTML=items.map(t=>`<div class="s-row" data-t="${t}">
+        <span class="ico">${CATALOG[t].icon}</span><span>${CATALOG[t].name}</span>
+        <span class="st ${on.includes(t)?'on':''}">${on.includes(t)?'● on':'off'}</span></div>`).join('') || `<div class="d-empty">No match</div>`;
+      list.querySelectorAll('.s-row').forEach(r=>r.onclick=()=>toggle(r.dataset.t));
+    }
+    function toggle(t){ on.includes(t) ? on=on.filter(x=>x!==t) : on.push(t); drawActive(); drawList(stage.querySelector('#sin').value); }
+    function openScrim(o){ stage.querySelector('#sscrim').classList.toggle('on',o); if(o){ drawList(''); stage.querySelector('#sin').value=''; stage.querySelector('#sin').focus(); } }
+    stage.querySelector('#sopen').onclick=()=>openScrim(true);
+    stage.querySelector('#sscrim').onclick=(e)=>{ if(e.target.id==='sscrim') openScrim(false); };
+    stage.querySelector('#sin').oninput=(e)=>drawList(e.target.value);
+    stage.querySelector('#sin').onkeydown=(e)=>{ if(e.key==='Enter'){ const first=stage.querySelector('#slist .s-row'); if(first) toggle(first.dataset.t); }
+      if(e.key==='Escape') openScrim(false); };
+    drawActive();
+  }
+});
+
+/* ------------------------------------------------------------
+   9 · SPLIT — recursive panes with draggable dividers
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Split', tag:'panes',
+  note:'A recursive split tree (tmux-style). Leaves hold one widget each; drag the dividers to resize, split any pane again.',
+  mount(){
+    // tree: {dir:'v'|'h', ratio, a, b} | {leaf:type}
+    let tree={ dir:'v', ratio:0.68, a:{dir:'h',ratio:0.55,a:{leaf:'plan'},b:{leaf:'terminal'}}, b:{leaf:'files'} };
+    let splitSeq=['activity','usage','notes'];
+    let nodeSeq=0;
+
+    function render(node){
+      if(node.leaf){
+        const def=CATALOG[node.leaf];
+        const st=def.states.includes('list')?'list':def.states[0];
+        return `<div class="p-leaf" data-leaf="${node.leaf}"><div class="p-leaf-h">
+          <span>${def.icon} ${def.name}</span><span class="sp"></span>
+          <span class="p-splitbtn" title="split this pane">◫</span>
+          <span class="x">✕</span></div><div class="p-leaf-b">${def.body(st)}</div></div>`;
+      }
+      if(!node._nid) node._nid = 'n'+(++nodeSeq);
+      const first = `${node.ratio*100}%`;
+      return `<div class="p-pane ${node.dir}" data-nid="${node._nid}">
+        <div style="flex:0 0 ${first};display:flex;min-width:0;min-height:0">${render(node.a)}</div>
+        <div class="p-div ${node.dir}"></div>
+        <div style="flex:1;display:flex;min-width:0;min-height:0">${render(node.b)}</div>
+      </div>`;
+    }
+    stage.innerHTML=`<div class="para p-root" id="proot"></div>`;
+    function draw(){
+      const r=stage.querySelector('#proot');
+      r.innerHTML=render(tree);
+      // wire dividers — each divider owns exactly its parent node via data-nid
+      r.querySelectorAll('.p-div').forEach(div=>{
+        const pane=div.parentElement;
+        const nid=pane.dataset.nid;
+        div.onmousedown=(e)=>{
+          const node=findNid(tree,nid); if(!node) return;
+          const rect=pane.getBoundingClientRect();
+          const mv=(ev)=>{ const frac = pane.dataset.dir==='v'
+            ? (ev.clientX-rect.left)/rect.width : (ev.clientY-rect.top)/rect.height;
+            node.ratio=Math.min(0.9,Math.max(0.1,frac));
+            // live-update only the flex basis, no full redraw
+            pane.children[0].style.flex = '0 0 '+(node.ratio*100)+'%'; };
+          const up=()=>{ document.removeEventListener('mousemove',mv); document.removeEventListener('mouseup',up); };
+          document.addEventListener('mousemove',mv); document.addEventListener('mouseup',up);
+          e.preventDefault();
+        };
+      });
+      r.querySelectorAll('.p-splitbtn').forEach(b=>b.onclick=(e)=>{
+        e.stopPropagation();
+        const type=b.closest('.p-leaf').dataset.leaf;
+        if(type) doSplit(type);
+      });
+      r.querySelectorAll('.p-leaf .x').forEach(x=>x.onclick=(e)=>{
+        e.stopPropagation();
+        const type=x.closest('.p-leaf').dataset.leaf;
+        if(type) doClose(type);
+      });
+    }
+    function findNid(n,nid){ if(n.leaf) return null; if(n._nid===nid) return n;
+      return findNid(n.a,nid) || findNid(n.b,nid); }
+    function doSplit(type){
+      const next=splitSeq.shift()||'notes';
+      (function repl(n){
+        if(n.leaf===type){ n.leaf=null; n.dir='v'; n.ratio=0.5; n.a={leaf:type}; n.b={leaf:next}; n._nid=null; return true; }
+        if(!n.leaf){ return repl(n.a)||repl(n.b); } return false;
+      })(tree);
+      draw();
+    }
+    function doClose(type){
+      (function repl(n){
+        if(n.leaf) return false;
+        if(n.a.leaf===type){ copyInto(n, n.b); return true; }
+        if(n.b.leaf===type){ copyInto(n, n.a); return true; }
+        return repl(n.a)||repl(n.b);
+      })(tree);
+      function copyInto(target, src){
+        if(src.leaf){ target.leaf=src.leaf; delete target.dir; delete target.a; delete target.b; }
+        else { target.dir=src.dir; target.ratio=src.ratio; target.a=src.a; target.b=src.b; delete target.leaf; }
+        target._nid=null; return true;
+      }
+      draw();
+    }
+    draw();
+  }
+});
+
+/* ------------------------------------------------------------
+   10 · NOTEBOOK — widgets are blocks living inline in the doc
+   ------------------------------------------------------------ */
+PARADIGMS.push({
+  name:'Notebook', tag:'flow',
+  note:'Widgets are blocks in a flowing document, mixed with prose. Drag the gutter to reorder; content and tools share one column.',
+  mount(){
+    let blocks=[
+      {id:mkId('n'),kind:'h',text:'Composable interface'},
+      {id:mkId('n'),kind:'text',text:'Widgets are just blocks in the flow — they sit between paragraphs instead of in rails.'},
+      {id:mkId('n'),kind:'widget',type:'plan',state:'list'},
+      {id:mkId('n'),kind:'text',text:'Reorder by dragging the grip on the left. Add more from the bar below.'},
+      {id:mkId('n'),kind:'widget',type:'files',state:'list'},
+      {id:mkId('n'),kind:'widget',type:'usage',state:'bars'}
+    ];
+    stage.innerHTML=`<div class="para n-root"><div class="n-doc" id="ndoc"></div></div>`;
+    function draw(){
+      const d=stage.querySelector('#ndoc');
+      d.innerHTML=blocks.map(b=>{
+        if(b.kind==='h') return `<div class="n-blk" data-id="${b.id}" draggable="true"><div class="n-gut"><span class="h">⠿</span></div><div class="n-body"><div class="n-h">${esc(b.text)}</div></div></div>`;
+        if(b.kind==='text') return `<div class="n-blk" data-id="${b.id}" draggable="true"><div class="n-gut"><span class="h">⠿</span><span class="x">✕</span></div><div class="n-body"><div class="n-txt">${esc(b.text)}</div></div></div>`;
+        const def=CATALOG[b.type];
+        const opts=def.states.map(s=>`<option ${s===b.state?'selected':''}>${s}</option>`).join('');
+        return `<div class="n-blk" data-id="${b.id}" draggable="true"><div class="n-gut"><span class="h">⠿</span><span class="x">✕</span></div>
+          <div class="n-body"><div class="n-widget"><div class="n-wh"><span>${def.icon} ${def.name}</span><span class="sp"></span><select class="st">${opts}</select></div>${def.body(b.state)}</div></div></div>`;
+      }).join('') + `<div class="n-addbar">${TYPES.map(t=>`<button class="wg-btn" data-add="${t}">+ ${CATALOG[t].icon} ${CATALOG[t].name}</button>`).join('')}</div>`;
+      d.querySelectorAll('.n-blk').forEach(el=>{
+        const id=el.dataset.id;
+        const x=el.querySelector('.x'); if(x) x.onclick=()=>{blocks=blocks.filter(b=>b.id!==id);draw();};
+        const st=el.querySelector('.st'); if(st) st.onchange=(e)=>{const b=blocks.find(b=>b.id===id);if(b){b.state=e.target.value;draw();}};
+        el.addEventListener('dragstart',(e)=>{ dragN=id; el.classList.add('drag'); e.dataTransfer.effectAllowed='move'; });
+        el.addEventListener('dragend',()=>el.classList.remove('drag'));
+        el.addEventListener('dragover',(e)=>{ if(!dragN||dragN===id)return; e.preventDefault(); });
+        el.addEventListener('drop',(e)=>{ e.preventDefault();
+          const a=blocks.findIndex(b=>b.id===dragN), c=blocks.findIndex(b=>b.id===id);
+          if(a>-1&&c>-1){ const [m]=blocks.splice(a,1); blocks.splice(c,0,m); draw(); } dragN=null; });
+      });
+      d.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{
+        blocks.push({id:mkId('n'),kind:'widget',type:b.dataset.add,state:CATALOG[b.dataset.add].states[0]}); draw(); });
+    }
+    let dragN=null;
+    draw();
+  }
+});
+
+/* ============================================================
+   HARNESS — switcher
+   ============================================================ */
+let cur=0;
+function mount(i){
+  cur=(i+PARADIGMS.length)%PARADIGMS.length;
+  const p=PARADIGMS[cur];
+  stage.innerHTML='';
+  p.mount();
+  $('hudName').textContent=(cur+1)+' · '+p.name;
+  $('hudPos').textContent=p.tag;
+  $('banner').querySelector('b').textContent=p.name;
+  $('bannerNote').textContent=p.note;
+  $('prev').classList.toggle('on',false);
+}
+$('prev').onclick=()=>mount(cur-1);
+$('next').onclick=()=>mount(cur+1);
+function theme(){ const dark=document.documentElement.dataset.theme!=='dark';
+  document.documentElement.dataset.theme=dark?'dark':'light';
+  $('themeBtn').textContent=dark?'Light':'Dark'; $('themeBtn2').textContent=dark?'Light':'Dark'; }
+$('themeBtn').onclick=theme; $('themeBtn2').onclick=theme;
+$('resetBtn').onclick=()=>mount(cur);
+document.addEventListener('keydown',(e)=>{
+  if(e.metaKey||e.ctrlKey||e.altKey) return;
+  const t=e.target;
+  if(t && (t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT')) return;
+  if(e.key==='ArrowRight') mount(cur+1);
+  else if(e.key==='ArrowLeft') mount(cur-1);
+  else if(e.key.toLowerCase()==='r') mount(cur);
+  else if(e.key.toLowerCase()==='t') theme();
+  else if(e.key>='1'&&e.key<='9') mount(parseInt(e.key,10)-1);
+  else if(e.key==='0') mount(9);
+});
+mount(0);
+</script>
+</body>
+</html>

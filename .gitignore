@@ -1,0 +1,10 @@
+core/blocksd
+core/*.test
+app/build/
+app/.dart_tool/
+**/.DS_Store
+
+# build output & scratch
+dist/
+.tmp/
+*.log
