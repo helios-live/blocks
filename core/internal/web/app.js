@@ -17,21 +17,85 @@ const DEFAULT_SETTINGS = {
   provider: 'openrouter',
   chatModel: 'anthropic/claude-sonnet-4.5', judgeModel: 'openai/gpt-4o-mini',
   claudeChatModel: 'sonnet', claudeJudgeModel: 'haiku',
-  theme: 'system', nitro: false, mode: 'default',
+  localBaseUrl: 'http://127.0.0.1:11434/v1', localChatModel: 'qwen3:30b-a3b',
+  localJudgeModel: 'qwen3:30b-a3b', localReason: '/no_think',
+  theme: 'system', nitro: false, defaultMode: 'default',
 };
 
-const isClaude = () => state.settings.provider === 'claude';
-const activeChatModel = () => (isClaude() ? state.settings.claudeChatModel : state.settings.chatModel);
-// hasCredential reports whether the active provider can run a turn.
-const hasCredential = () => (isClaude() ? !!state.settings.claudeToken : !!state.settings.apiKey);
+// Model settings are per session. `state.settings` holds the credentials plus
+// the global template that a brand-new session starts from; a tab with a live
+// session carries its own `llm` snapshot, and changing settings there only
+// affects that session (the server also records the change as the new global
+// template, so the next new session starts on the latest model set).
+function llmForTab(t) { return (t && t.llm) || state.settings; }
+const activeProvider = () => llmForTab(activeTab()).provider || 'openrouter';
+// loc runs on Claude Code too: same token, same models.
+const viaClaude = (p) => p === 'claude' || p === 'loc';
+const isClaude = () => viaClaude(activeProvider());
+const isLocal = () => activeProvider() === 'local';
+const activeChatModel = () => {
+  const l = llmForTab(activeTab());
+  if (viaClaude(l.provider)) return l.claudeChatModel;
+  if (l.provider === 'local') return l.localChatModel;
+  return l.chatModel;
+};
+// hasCredential reports whether the active provider can run a turn. A local
+// endpoint needs no key, so it is always ready. Credentials are process-wide
+// (never per session), so they always come from state.settings.
+const hasCredential = () => {
+  if (isClaude()) return !!state.settings.claudeToken;
+  if (isLocal()) return true;
+  return !!state.settings.apiKey;
+};
+
+// llmCamel normalises an LLM snapshot from the server (snake_case keys, either
+// the flat /config shape or the nested session.LLM shape) to the camelCase the
+// UI uses. Empty/undefined values fall back to the defaults.
+function llmCamel(src) {
+  if (!src) return null;
+  const pick = (a, b) => (src[a] !== undefined ? src[a] : (src[b] !== undefined ? src[b] : ''));
+  return {
+    provider: src.provider || DEFAULT_SETTINGS.provider,
+    chatModel: pick('chat_model', 'chatModel') || DEFAULT_SETTINGS.chatModel,
+    judgeModel: pick('judge_model', 'judgeModel') || DEFAULT_SETTINGS.judgeModel,
+    nitro: !!src.nitro,
+    claudeChatModel: pick('claude_chat_model', 'claudeChatModel') || DEFAULT_SETTINGS.claudeChatModel,
+    claudeJudgeModel: pick('claude_judge_model', 'claudeJudgeModel') || DEFAULT_SETTINGS.claudeJudgeModel,
+    localBaseUrl: pick('local_base_url', 'localBaseUrl') || DEFAULT_SETTINGS.localBaseUrl,
+    localChatModel: pick('local_chat_model', 'localChatModel') || DEFAULT_SETTINGS.localChatModel,
+    localJudgeModel: pick('local_judge_model', 'localJudgeModel') || DEFAULT_SETTINGS.localJudgeModel,
+    // Empty is meaningful here (reasoning left on), so only a missing key falls
+    // back to the default.
+    localReason: src.local_reason !== undefined ? (src.local_reason || '')
+      : (src.localReason !== undefined ? (src.localReason || '') : DEFAULT_SETTINGS.localReason),
+  };
+}
+
+// llmPayload renders a camelCase LLM view as the snake_case body the server
+// expects for /config.
+function llmPayload(llm) {
+  return {
+    provider: llm.provider,
+    chat_model: llm.chatModel || '',
+    judge_model: llm.judgeModel || '',
+    nitro: !!llm.nitro,
+    claude_chat_model: llm.claudeChatModel || '',
+    claude_judge_model: llm.claudeJudgeModel || '',
+    local_base_url: llm.localBaseUrl || '',
+    local_chat_model: llm.localChatModel || '',
+    local_judge_model: llm.localJudgeModel || '',
+    local_reason: llm.localReason || '',
+  };
+}
 
 // Permission modes, cycled with Shift+Tab. `warn` marks modes that loosen
 // approvals so the chip can flag them in red.
 const MODES = [
-  { id: 'default', label: 'Normal', hint: 'Policy and judge decide; asks when unsure' },
+  { id: 'default', label: 'LLM Judge', hint: 'Policy and LLM judge decide; asks when unsure' },
   { id: 'acceptEdits', label: 'Accept edits', hint: 'Auto-approve file edits inside the project' },
   { id: 'plan', label: 'Plan', hint: 'Read-only: no edits or commands' },
-  { id: 'bypass', label: 'Bypass', hint: 'Allow everything without asking', warn: true },
+  { id: 'folders', label: 'Folder Permissions', hint: '', warn: true },
+  { id: 'bypass', label: 'YOLO', hint: 'Allow everything without asking', warn: true },
 ];
 
 const state = {
@@ -218,7 +282,12 @@ function inline(s) {
     })
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[\s(])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, t, href) => `<a href="${attrQ(href)}" target="_blank">${t}</a>`)
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_, t, href) => keep(`<a href="${attrQ(href)}" target="_blank">${t}</a>`))
+    // bare URLs; trailing punctuation stays outside the link
+    .replace(/\bhttps?:\/\/[^\s<>\u0000]+/g, (u) => {
+      const m = u.match(/^(.*?)((?:[.,;:!?)\]'"]|&quot;|&#39;)*)$/);
+      return keep(`<a href="${attrQ(m[1])}" target="_blank">${m[1]}</a>`) + m[2];
+    })
     .replace(/\u0000(\d+)\u0000/g, (_, i) => imgs[+i]);
 }
 // Fenced blocks in these languages render as a live, sandboxed preview.
@@ -239,9 +308,19 @@ function markdown(src) {
   const flushPara = () => { if (para.length) { out += '<p>' + inline(para.join(' ')) + '</p>'; para = []; } };
   const closeList = () => { if (listOpen) { out += '</ul>'; listOpen = false; } };
 
-  let codeLang = '';
+  let codeLang = '', statusSrc = null;
   for (let i = 0; i < lines.length; i++) {
     const line = esc(lines[i]);
+    if (statusSrc !== null) {
+      if (line.trim().startsWith('```')) { out += statusCard(statusSrc.join('\n')); statusSrc = null; }
+      else statusSrc.push(lines[i]);
+      continue;
+    }
+    if (!inCode && /^```\s*status\s*$/i.test(lines[i].trim())) {
+      flushPara(); closeList();
+      statusSrc = [];
+      continue;
+    }
     if (line.trim().startsWith('```')) {
       flushPara(); closeList();
       if (inCode) {
@@ -291,8 +370,159 @@ function markdown(src) {
   }
   flushPara(); closeList();
   if (inCode) out += '</code></pre>' + (PREVIEW_LANGS.has(codeLang) ? '</div>' : '');
+  // Still streaming: the status JSON isn't complete yet.
+  if (statusSrc !== null) out += '<div class="st st-pending">Preparing status…</div>';
   return out;
 }
+
+// ---------- status card ----------
+// A ```status fence holds JSON and renders as an "action inbox": decisions
+// and the user's next steps up front, everything else folded into colored
+// chips that filter a summary list. Shape (every key optional):
+//   { "headline": str,
+//     "decide":  [{ "q": str, "ctx": str, "options": [str] }],
+//     "todo":    [{ "title": str, "detail": str, "url": str, "cmd": str, "waits": str }],
+//     "done" | "blocked" | "skipped" | "open": [str | { "text": str, "detail": str }] }
+// Strings accept inline markdown (`code`, **bold**, links).
+const ST_KINDS = [
+  ['done', 'g', '✓', 'done'], ['blocked', 'r', '⛔', 'blocked'],
+  ['skipped', 'n', '⏭', 'skipped'], ['open', 'y', '⚠', 'open'],
+];
+function statusCard(src) {
+  let d;
+  try { d = JSON.parse(src); } catch (_) { d = null; }
+  if (!d || typeof d !== 'object' || Array.isArray(d)) {
+    return '<pre><code>' + esc(src) + '</code></pre>';
+  }
+  const md = (s) => inline(esc(String(s == null ? '' : s)));
+  const arr = (v) => (Array.isArray(v) ? v : []);
+  let h = '<div class="st">';
+  if (d.headline) h += '<div class="st-head">' + md(d.headline) + '</div>';
+
+  const rows = [];
+  for (const [key, cls, ico] of ST_KINDS) {
+    for (const it of arr(d[key])) {
+      const o = typeof it === 'object' && it ? it : { text: it };
+      rows.push(`<div class="st-row" data-k="${cls}"><span class="st-ic ${cls}">${ico}</span>` +
+        `<span class="st-grow">${md(o.text)}</span><span class="st-sm">${md(o.detail || '')}</span></div>`);
+    }
+  }
+  if (rows.length) {
+    h += '<div class="st-chips"><span class="st-pill all" data-k="all">All ' + rows.length + '</span>';
+    for (const [key, cls, ico, label] of ST_KINDS) {
+      const n = arr(d[key]).length;
+      if (n) h += `<span class="st-pill ${cls}" data-k="${cls}">${ico} ${n} ${label}</span>`;
+    }
+    h += '</div><div class="st-sum" hidden>' + rows.join('') + '</div>';
+  }
+
+  for (const q of arr(d.decide)) {
+    if (!q || !q.q) continue;
+    h += '<div class="st-card st-decide">' + (q.ctx ? '<div class="st-kicker">Decision · ' + md(q.ctx) + '</div>' : '<div class="st-kicker">Decision</div>') +
+      '<div class="st-q">' + md(q.q) + '</div><div class="st-choice">' +
+      arr(q.options).map((o) => `<button type="button" data-q="${attrQ(esc(String(q.q)))}" data-a="${attrQ(esc(String(o)))}">${md(o)}</button>`).join('') +
+      '</div></div>';
+  }
+
+  let n = 0;
+  for (const t of arr(d.todo)) {
+    if (!t) continue;
+    const o = typeof t === 'object' ? t : { title: t };
+    n++;
+    const locked = !!o.waits;
+    let act = '';
+    if (o.url && /^https?:/i.test(o.url)) act += `<a class="st-btn pri" href="${attrQ(esc(o.url))}" target="_blank">Open ↗</a>`;
+    if (o.cmd) act += `<button type="button" class="st-btn st-copy" data-cmd="${attrQ(esc(o.cmd))}">Copy</button>`;
+    if (locked && !act) act = '<span class="st-btn lock">🔒 ' + md(o.waits) + '</span>';
+    h += `<div class="st-card st-step${locked ? ' locked' : ''}"><span class="st-num">${n}</span><div class="st-grow">` +
+      `<b>${md(o.title)}</b>${o.detail || o.waits ? '<div class="st-sm">' + md(o.detail || '') + (o.waits ? (o.detail ? ' · ' : '') + 'after ' + md(o.waits) : '') + '</div>' : ''}` +
+      `${o.cmd ? '<code class="st-cmd">' + esc(o.cmd) + '</code>' : ''}</div>${act}</div>`;
+  }
+  return h + '</div>';
+}
+document.addEventListener('click', (ev) => {
+  const pill = ev.target.closest('.st-pill');
+  if (pill) {
+    const st = pill.closest('.st'), sum = st.querySelector('.st-sum');
+    const was = pill.classList.contains('act');
+    st.querySelectorAll('.st-pill').forEach((p) => p.classList.remove('act', 'dim'));
+    if (was) { sum.hidden = true; return; }
+    pill.classList.add('act');
+    const k = pill.dataset.k;
+    if (k !== 'all') st.querySelectorAll('.st-pill').forEach((p) => { if (p !== pill) p.classList.add('dim'); });
+    sum.querySelectorAll('.st-row').forEach((r) => { r.hidden = k !== 'all' && r.dataset.k !== k; });
+    sum.hidden = false;
+    return;
+  }
+  const choice = ev.target.closest('.st-choice button');
+  if (choice) {
+    choice.parentNode.querySelectorAll('button').forEach((b) => b.classList.toggle('picked', b === choice));
+    // Pre-fill the answer; the user can add to it before sending.
+    input.value = choice.dataset.q.replace(/`/g, '') + ' → ' + choice.dataset.a;
+    autosize();
+    input.focus();
+    return;
+  }
+  const cp = ev.target.closest('.st-copy');
+  if (cp) {
+    navigator.clipboard && navigator.clipboard.writeText(cp.dataset.cmd);
+    const t = cp.textContent; cp.textContent = 'Copied'; setTimeout(() => { cp.textContent = t; }, 1200);
+  }
+});
+
+// ---------- resizable chat column ----------
+// A grip on the column's right edge; dragging sets --col (the column stays
+// centred, so width = 2 × distance from the centre). Double-click resets.
+(function colGrip() {
+  const host = $('mainchat');
+  if (!host) return;
+  const KEY = 'blocks.col', MIN = 520, DEF = 780;
+  const root = document.documentElement;
+  const grip = document.createElement('div');
+  grip.className = 'col-grip';
+  grip.title = 'Drag to widen · double-click to reset';
+  host.appendChild(grip);
+  const width = () => parseFloat(getComputedStyle(root).getPropertyValue('--col')) || DEF;
+  const place = () => {
+    const r = host.getBoundingClientRect();
+    const w = Math.min(width(), r.width);
+    grip.style.left = Math.round(r.width / 2 + w / 2 - 4) + 'px';
+    grip.hidden = width() >= r.width - 8 && !grip.classList.contains('drag');
+  };
+  const set = (px, save) => {
+    root.style.setProperty('--col', Math.round(px) + 'px');
+    if (save) try { localStorage.setItem(KEY, String(Math.round(px))); } catch (_) {}
+    place();
+  };
+  try { const s = +localStorage.getItem(KEY); if (s >= MIN) set(s); } catch (_) {}
+  grip.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);
+    grip.classList.add('drag');
+    document.body.classList.add('col-resizing');
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!grip.classList.contains('drag')) return;
+    const r = host.getBoundingClientRect();
+    const px = Math.max(MIN, Math.min(r.width, 2 * (e.clientX - (r.left + r.width / 2))));
+    set(px);
+  });
+  const end = () => {
+    if (!grip.classList.contains('drag')) return;
+    grip.classList.remove('drag');
+    document.body.classList.remove('col-resizing');
+    set(width(), true);
+  };
+  grip.addEventListener('pointerup', end);
+  grip.addEventListener('pointercancel', end);
+  grip.addEventListener('dblclick', () => {
+    root.style.removeProperty('--col');
+    try { localStorage.removeItem(KEY); } catch (_) {}
+    place();
+  });
+  new ResizeObserver(place).observe(host);
+  place();
+})();
 
 // ---------- inline media ----------
 // Markdown images and ```html blocks are emitted as inert placeholders;
@@ -463,7 +693,7 @@ function hydrateMedia(root, sessionId, owner) {
 
 // ---------- tabs ----------
 function newTab(root) {
-  const t = { id: uid(), sessionId: null, root: '', projectId: '', title: 'New Tab', turns: [], busy: false, pending: null, draft: '', scrollTop: null, following: true, todos: [], planExpanded: true, subs: null, trayOpen: true, mode: 'chat' };
+  const t = { id: uid(), sessionId: null, root: '', projectId: '', title: 'New Tab', turns: [], busy: false, pending: null, draft: '', scrollTop: null, following: true, todos: [], planExpanded: true, subs: null, trayOpen: true, mode: 'chat', permMode: null, llm: null };
   state.tabs.push(t);
   state.activeId = t.id;
   renderTabs();
@@ -560,6 +790,20 @@ function renderTabs() {
     el.classList.toggle('active', t.id === state.activeId);
     const titleEl = el.querySelector('.tab-title');
     if (titleEl.textContent !== t.title) titleEl.textContent = t.title;
+    // Jobs on the tab: a pulse with how many run, or an amber dot when one
+    // ended and woke this session while you were elsewhere.
+    if (t.id === state.activeId) t.woke = false;
+    const nrun = runningJobs(t).length;
+    const jv = t.woke ? 'woke' : nrun ? 'run:' + nrun : '';
+    let tj = el.querySelector('.tab-jobs');
+    if (jv && !tj) { tj = document.createElement('span'); el.insertBefore(tj, el.querySelector('.tab-close')); }
+    if (tj && !jv) tj.remove();
+    else if (tj && tj.dataset.v !== jv) {
+      tj.dataset.v = jv;
+      tj.className = 'tab-jobs ' + (t.woke ? 'woke' : 'run');
+      tj.innerHTML = t.woke ? '<i></i>job ended' : '<span class="jpulse"></span>' + nrun;
+      tj.title = t.woke ? 'A background job ended and woke this session' : nrun + ' background job' + (nrun === 1 ? '' : 's') + ' running';
+    }
     // Only move the node when its position actually changed: a move during a
     // click can also abort it.
     const want = prev ? prev.nextSibling : bar.firstChild;
@@ -976,7 +1220,7 @@ function loadBridge() {
     .catch(() => {});
 }
 // ---------- rendering ----------
-const toolIcons = { read: '◧', glob: '✦', grep: '⌕', write: '✎', edit: '✎', delete: '⌫', bash: '⌘', todo: '☑' };
+const toolIcons = { read: '◧', glob: '✦', grep: '⌕', write: '✎', edit: '✎', delete: '⌫', bash: '⌘', js: 'ƒ', todo: '☑' };
 
 function renderTranscript() {
   const t = activeTab();
@@ -991,24 +1235,35 @@ function renderTranscript() {
     streamEl.innerHTML = '<div class="logo">blocks</div><div class="hint">Ask anything to get started</div>';
     return;
   }
-  streamEl.className = 'stream';
-  // With the in-flow ticker on, tool runs leave the transcript entirely (it
-  // holds prose only) and ONE live line is parked at the end of the stream.
-  // Clicking it opens the full log in place, below the line.
-  let anyTools = false;
+  streamEl.className = tickerOn ? 'stream ticker-on' : 'stream';
+  // With the in-flow ticker on, tool runs AND the model's thinking leave the
+  // transcript (it holds prose only). Each ROUND — your message(s) plus
+  // everything the agent did in reply — gets its own line, placed at the END
+  // of the round: after the agent's last reply, just before your next message
+  // (or at the very bottom for the live round). Clicking it opens that round's
+  // log — thinking blocks and tool calls, in order — in place, below the line.
   const nodes = [];
-  for (const turn of t.turns) {
-    if (turn.kind === 'thinking') continue; // shown in the composer bar instead
-    if (tickerOn && turn.kind === 'tools') { anyTools = anyTools || turn.calls.length > 0; continue; }
-    nodes.push(renderTurn(t, turn));
-  }
-  if (tickerOn && anyTools) {
-    nodes.push(tickerEl(t));
-    if (t.tickerOpen) nodes.push(tickerOpenEl(t));
+  const rounds = tickerOn ? tickerRounds(t) : null;
+  for (let i = 0; i < t.turns.length; i++) {
+    const turn = t.turns[i];
+    const shown = turn.kind !== 'thinking' // shown in the composer bar instead
+      && !(tickerOn && (turn.kind === 'tools' || turn.kind === 'reasoning'));
+    if (shown) nodes.push(renderTurn(t, turn));
+    if (!tickerOn) continue;
+    const r = rounds.byEnd.get(i);
+    if (!r) continue;
+    const line = tickerEl(t, r);
+    if (!line) continue;
+    nodes.push(line);
+    if (r.key.tickerOpen) nodes.push(tickerOpenEl(t, r));
     else {
-      const tail = tickerTailEl(t);
+      const tail = tickerTailEl(t, r);
       if (tail) nodes.push(tail);
     }
+  }
+  if(t.kind === 'thinking') {
+    throttle(function(){syncChildren(streamEl, nodes)});
+    return;
   }
   // Most nodes are rebuilt each pass; reused ones (assistant prose, which may
   // hold live HTML previews) must stay attached, so sync rather than clear.
@@ -1181,7 +1436,332 @@ async function renderHome(t) {
 }
 
 const turnNodes = new WeakMap(); // assistant turn -> { el, text, sid }
+const reasoningNodes = new WeakMap(); // reasoning turn -> { el, head, prev, body, tail, text, open }
+// ---------- background jobs (the js tool's exec(cmd, {background: true})) ----------
+// The server sends the session's jobs on a "jobs" event (and in /status). They
+// show as chips under the call that started them, in the jobs popover above
+// the composer, and on the tab. A job that ends unseen wakes the agent with a
+// note; that note renders as a job card instead of a user bubble.
+const JOB_NOTE = /^\[background job (\d+) (?:exited with code (-?\d+)|was killed) after ([\d.]+)s: ([^\n]*)\]\n?([\s\S]*)$/;
+function parseJobNote(text) {
+  const m = JOB_NOTE.exec(text || '');
+  if (!m) return null;
+  const out = m[5].replace(/^End of its output:\n/, '').replace(/\n?\(jobs\.output\(\d+, \{all: true\}\) has more\.\)\s*$/, '');
+  return { id: +m[1], killed: m[2] == null, code: m[2] == null ? null : +m[2], seconds: +m[3], cmd: m[4], output: out };
+}
+function fmtDur(s) {
+  s = Math.max(0, s || 0);
+  if (s < 10) return s.toFixed(1) + 's';
+  s = Math.round(s);
+  if (s < 60) return s + 's';
+  if (s < 3600) return Math.floor(s / 60) + 'm ' + (s % 60) + 's';
+  return Math.floor(s / 3600) + 'h ' + Math.floor((s % 3600) / 60) + 'm';
+}
+function jobSeconds(j) { return j.state === 'running' && j.started ? (Date.now() - j.started) / 1000 : j.seconds || 0; }
+function jobClass(j) { return j.state === 'running' ? 'run' : j.state === 'killed' ? 'kill' : j.code === 0 ? 'ok' : 'bad'; }
+function jobStatus(j) {
+  if (j.state === 'running') return 'running';
+  if (j.state === 'killed') return j.by_user ? 'stopped by you' : 'stopped';
+  return 'exit ' + j.code;
+}
+function jobMeta(j) { return '#' + j.id + ' · ' + (j.state === 'running' ? fmtDur(jobSeconds(j)) : jobStatus(j) + ' · ' + fmtDur(j.seconds)); }
+function runningJobs(tab) { return ((tab && tab.jobs) || []).filter((j) => j.state === 'running'); }
+
+// renderJobNote draws the wake-up note as a job card. Failures start open.
+function renderJobNote(tab, tr, n) {
+  const el = document.createElement('div');
+  el.className = 'turn jobev-turn';
+  const cls = n.killed ? 'kill' : n.code === 0 ? 'ok' : 'bad';
+  if (tr.open == null) tr.open = cls === 'bad';
+  const card = document.createElement('div');
+  card.className = 'jobev ' + cls + (tr.open ? ' open' : '');
+  card.innerHTML = '<div class="jrow"><span class="chev">›</span><span class="jico">' + (cls === 'ok' ? '✓' : cls === 'bad' ? '!' : '■') + '</span>' +
+    '<span class="jcmd"></span><span class="jcode">' + (n.killed ? 'stopped' : 'exit ' + n.code) + '</span>' +
+    '<span class="jmeta">#' + n.id + ' · ' + fmtDur(n.seconds) + '</span><span class="jwoke">woke the agent</span></div>' +
+    (n.output.trim() ? '<pre class="jout"></pre>' : '');
+  card.querySelector('.jcmd').textContent = n.cmd;
+  card.querySelector('.jcmd').title = n.cmd;
+  const pre = card.querySelector('.jout');
+  if (pre) pre.textContent = n.output;
+  card.querySelector('.jrow').onclick = () => { tr.open = !tr.open; card.classList.toggle('open', tr.open); };
+  el.appendChild(card);
+  return el;
+}
+
+// jobChips lists the jobs a js call started, under its pill.
+function jobChips(tab, c) {
+  const js = ((tab && tab.jobs) || []).filter((j) => j.call_id && j.call_id === c.call_id);
+  if (!js.length) return null;
+  const row = document.createElement('div');
+  row.className = 'jobchips';
+  for (const j of js) {
+    const b = document.createElement('span');
+    b.className = 'jobchip ' + jobClass(j);
+    b.innerHTML = '<span class="jdot ' + jobClass(j) + '"></span><span class="jid">#' + j.id + '</span><span class="jc"></span><span class="jid">· ' + esc(jobStatus(j)) + '</span>';
+    b.querySelector('.jc').textContent = j.cmd;
+    b.title = j.cmd;
+    b.onclick = (e) => { e.stopPropagation(); openJobsPop(j.id); };
+    row.appendChild(b);
+  }
+  return row;
+}
+
+const jobsUI = { open: false, expanded: new Set(), out: new Map(), timer: null };
+function renderJobsChip() {
+  const chip = $('jobsChip');
+  if (!chip) return;
+  const t = activeTab();
+  const all = (t && t.jobs) || [];
+  const n = runningJobs(t).length;
+  chip.hidden = !all.length;
+  $('jobsLabel').textContent = n ? n + (n === 1 ? ' job running' : ' jobs running') : all.length + (all.length === 1 ? ' job' : ' jobs');
+  chip.querySelector('.jpulse').hidden = !n;
+  if (!all.length) { if (jobsUI.open) closeJobsPop(); return; }
+  chip.classList.toggle('on', jobsUI.open);
+  if (jobsUI.open) renderJobsPop();
+}
+function openJobsPop(id) {
+  jobsUI.open = true;
+  if (id != null) jobsUI.expanded = new Set([id]);
+  renderJobsChip();
+  pollJobs();
+}
+function closeJobsPop() {
+  jobsUI.open = false;
+  clearTimeout(jobsUI.timer);
+  $('jobsPop').hidden = true;
+  $('jobsChip').classList.remove('on');
+}
+function renderJobsPop() {
+  const pop = $('jobsPop');
+  const chip = $('jobsChip');
+  const t = activeTab();
+  if (!t || chip.hidden) { pop.hidden = true; return; }
+  pop.innerHTML = '<div class="jp-head">Background jobs <span>this session</span></div>';
+  for (const j of (t.jobs || []).slice().reverse()) {
+    const open = jobsUI.expanded.has(j.id);
+    const row = document.createElement('div');
+    row.className = 'jp-job' + (open ? ' open' : '');
+    row.innerHTML = '<div class="jp-row"><span class="jdot ' + jobClass(j) + '"></span><span class="jp-cmd"></span>' +
+      '<span class="jp-meta" data-job-meta="' + j.id + '"></span>' +
+      (j.state === 'running' ? '<button class="jp-stop" type="button">Stop</button>' : '') + '</div>' +
+      (open ? '<pre class="jp-tail" data-job-tail="' + j.id + '"></pre>' : '');
+    const cmd = row.querySelector('.jp-cmd');
+    cmd.textContent = j.cmd;
+    cmd.title = j.cmd;
+    row.querySelector('.jp-meta').textContent = jobMeta(j);
+    row.querySelector('.jp-row').onclick = () => {
+      if (open) jobsUI.expanded.delete(j.id); else jobsUI.expanded.add(j.id);
+      renderJobsPop();
+      pollJobs();
+    };
+    const stop = row.querySelector('.jp-stop');
+    if (stop) stop.onclick = (e) => {
+      e.stopPropagation();
+      stop.disabled = true;
+      stop.textContent = 'Stopping…';
+      api('/jobs/stop', { session_id: t.sessionId, id: j.id }).catch(() => {});
+    };
+    if (open) row.querySelector('.jp-tail').textContent = jobsUI.out.get(t.sessionId + ':' + j.id) || '…';
+    pop.appendChild(row);
+  }
+  const r = chip.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - 548)) + 'px';
+  pop.style.bottom = (innerHeight - r.top + 8) + 'px';
+  pop.hidden = false;
+  pop.querySelectorAll('.jp-tail').forEach((p) => { p.scrollTop = p.scrollHeight; });
+}
+// pollJobs fetches the output of the open rows, every second while one runs.
+// It updates the tails in place, so a selection in an idle one survives.
+async function pollJobs() {
+  clearTimeout(jobsUI.timer);
+  const t = activeTab();
+  if (!jobsUI.open || !t) return;
+  const want = (t.jobs || []).filter((j) => jobsUI.expanded.has(j.id));
+  await Promise.all(want.map(async (j) => {
+    try {
+      const r = await apiGet('/jobs/output?session_id=' + encodeURIComponent(t.sessionId) + '&id=' + j.id);
+      if (!r.ok) return;
+      const o = await r.json();
+      const text = o.output || '(no output yet)';
+      const key = t.sessionId + ':' + j.id;
+      if (jobsUI.out.get(key) === text) return;
+      jobsUI.out.set(key, text);
+      const pre = $('jobsPop').querySelector('[data-job-tail="' + j.id + '"]');
+      if (pre) {
+        const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+        pre.textContent = text;
+        if (atEnd) pre.scrollTop = pre.scrollHeight;
+      }
+    } catch (_) { /* next tick */ }
+  }));
+  if (jobsUI.open && want.some((j) => j.state === 'running')) jobsUI.timer = setTimeout(pollJobs, 1000);
+}
+// ---------- session context popup ----------
+// The chip shows how full the model's context is; the popup breaks it down by
+// section (system prompt, tools, messages, memory files) and every item opens
+// to the exact text the model is sent (GET /context?item=…).
+const CTX_COLORS = { tools: '#5b7bd5', messages: '#d07a3e', system: '#d4a82a', memory: '#8a8a90' };
+const ctxUI = { open: false, expanded: new Set(), items: new Set(), bodies: new Map(), busy: false };
+function fmtTok(n) {
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+  if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, '') + 'K';
+  return String(n);
+}
+function ctxPct(n, w, exact) { return w ? (exact ? '' : '~') + (n / w * 100).toFixed(1) + '%' : '—'; }
+function estTok(n, exact) { return (exact ? '' : '~') + fmtTok(n); }
+async function refreshCtx(tab) {
+  if (!tab || !tab.sessionId) return;
+  const sid = tab.sessionId;
+  try {
+    const r = await apiGet('/context?session_id=' + encodeURIComponent(sid));
+    if (!r.ok) return;
+    const j = await r.json();
+    tab.ctx = j; tab.ctxFor = sid;
+    // bodies may have changed (new messages); keep only what is open and refetch
+    for (const k of [...ctxUI.bodies.keys()]) if (k.startsWith(sid + '|')) ctxUI.bodies.delete(k);
+    if (tab.id === state.activeId) { renderCtxChip(); if (ctxUI.open) { renderCtxPop(); ctxUI.items.forEach((id) => loadCtxItem(tab, id)); } }
+  } catch (_) { /* offline: keep the last report */ }
+}
+function renderCtxChip() {
+  const chip = $('ctxChip');
+  if (!chip) return;
+  const t = activeTab();
+  if (!t || !t.sessionId) { chip.hidden = true; if (ctxUI.open) closeCtxPop(); return; }
+  if (t.ctxFor !== t.sessionId && !t.ctxLoading) {
+    t.ctxLoading = true;
+    refreshCtx(t).finally(() => { t.ctxLoading = false; });
+  }
+  const c = t.ctxFor === t.sessionId ? t.ctx : null;
+  if (!c) { chip.hidden = true; return; }
+  chip.hidden = false;
+  const used = c.report.measured || c.report.total, w = c.window;
+  const frac = w ? Math.min(1, used / w) : 0;
+  const est = c.report.measured ? '' : '~';
+  $('ctxLabel').textContent = est + (w ? Math.round(frac * 100) + '%' : fmtTok(used));
+  const arc = chip.querySelector('.ctx-arc');
+  const L = 2 * Math.PI * 7.5;
+  arc.style.strokeDasharray = (frac * L) + ' ' + L;
+  chip.classList.toggle('warn', frac >= 0.85);
+  chip.classList.toggle('on', ctxUI.open);
+  chip.title = 'Context: ' + est + fmtTok(used) + (w ? ' / ' + fmtTok(w) : '') + ' tokens';
+}
+function openCtxPop() { ctxUI.open = true; renderCtxPop(); renderCtxChip(); refreshCtx(activeTab()); }
+function closeCtxPop() { ctxUI.open = false; $('ctxPop').hidden = true; const c = $('ctxChip'); if (c) c.classList.remove('on'); }
+async function loadCtxItem(t, id) {
+  const key = t.sessionId + '|' + id;
+  if (ctxUI.bodies.has(key)) return;
+  try {
+    const r = await apiGet('/context?session_id=' + encodeURIComponent(t.sessionId) + '&item=' + encodeURIComponent(id));
+    ctxUI.bodies.set(key, r.ok ? ((await r.json()).content || '(empty)') : '(could not load: HTTP ' + r.status + ')');
+  } catch (e) { ctxUI.bodies.set(key, '(could not load)'); }
+  if (ctxUI.open && activeTab() === t) {
+    const pre = $('ctxPop').querySelector('pre[data-ctx-item="' + CSS.escape(id) + '"]');
+    if (pre) pre.textContent = ctxUI.bodies.get(key);
+  }
+}
+function renderCtxPop() {
+  const pop = $('ctxPop');
+  const chip = $('ctxChip');
+  const t = activeTab();
+  const c = t && t.ctxFor === t.sessionId ? t.ctx : null;
+  if (!c || chip.hidden) { pop.hidden = true; return; }
+  const keep = pop.querySelector('.cx-list');
+  const scroll = keep ? keep.scrollTop : 0;
+  const rep = c.report, w = c.window;
+  const used = rep.measured || rep.total;
+  const est = rep.measured ? '' : '~';
+  const usedTok = (n) => est + fmtTok(n);
+  const secs = rep.sections || [];
+  let h = '<div class="cx-head">Context</div>';
+  h += '<div class="cx-sum"><span>' + (w ? est + Math.round(used / w * 100) + '% used' : usedTok(used) + ' tokens') + '</span><span class="cx-dim">' +
+    usedTok(used) + (w ? ' / ' + fmtTok(w) : '') + '</span></div>';
+  if (w) {
+    h += '<div class="cx-bar">' + secs.map((s) => '<i style="width:' + Math.max(0.4, s.tokens / w * 100) + '%;background:' + (CTX_COLORS[s.key] || '#999') + '"></i>').join('') + '</div>';
+  }
+  h += '<div class="cx-note">' + esc((rep.model || '') + (rep.backend ? ' · ' + rep.backend : '')) +
+    '</div>';
+  h += '<div class="cx-list">';
+  for (const s of secs) {
+    h += '<div class="cx-row"><span class="cx-sw" style="background:' + (CTX_COLORS[s.key] || '#999') + '"></span><span class="cx-name">' + esc(s.label) +
+      '</span><span class="cx-num">' + estTok(s.tokens, s.exact) + '</span><span class="cx-pc">' + ctxPct(s.tokens, w, s.exact) + '</span></div>';
+  }
+  if (w) h += '<div class="cx-row cx-gap"><span class="cx-sw free"></span><span class="cx-name">Free space</span><span class="cx-num">' +
+    usedTok(Math.max(0, w - used)) + '</span><span class="cx-pc">' + (w ? est + (Math.max(0, w - used) / w * 100).toFixed(1) + '%' : '—') + '</span></div>';
+  h += '<div class="cx-sep"></div>';
+  for (const s of secs) {
+    const open = ctxUI.expanded.has(s.key);
+    h += '<div class="cx-sec' + (open ? ' open' : '') + '"><div class="cx-row cx-toggle" data-sec="' + esc(s.key) + '"><span class="cx-chev">›</span><span class="cx-name">' +
+      esc(s.label) + '</span><span class="cx-cnt">' + s.items.length + '</span></div>';
+    if (open) {
+      if (s.note) h += '<div class="cx-note cx-in">' + esc(s.note) + '</div>';
+      // newest messages first: that is what you usually want to inspect
+      const items = s.key === 'messages' ? s.items.slice().reverse() : s.items.slice().sort((a, b) => b.tokens - a.tokens);
+      for (const it of items) {
+        const iopen = ctxUI.items.has(it.id);
+        h += '<div class="cx-item' + (iopen ? ' open' : '') + '"><div class="cx-irow" data-item="' + esc(it.id) + '"><span class="cx-chev">›</span><span class="cx-iname">' + esc(it.label) +
+          (it.detail ? ' <span class="cx-dim">' + esc(it.detail) + '</span>' : '') + '</span><span class="cx-num">' + estTok(it.tokens, it.exact) + '</span></div>';
+        if (iopen) h += '<pre class="cx-body" data-ctx-item="' + esc(it.id) + '">' + esc(ctxUI.bodies.get(t.sessionId + '|' + it.id) || '…') + '</pre>';
+        h += '</div>';
+      }
+    }
+    h += '</div>';
+  }
+  h += '</div>';
+  if (rep.note) h += '<div class="cx-note cx-foot">' + esc(rep.note) + '</div>';
+  pop.innerHTML = h;
+  pop.querySelector('.cx-list').scrollTop = scroll;
+  pop.querySelectorAll('[data-sec]').forEach((el) => {
+    el.onclick = () => { const k = el.dataset.sec; if (ctxUI.expanded.has(k)) ctxUI.expanded.delete(k); else ctxUI.expanded.add(k); renderCtxPop(); };
+  });
+  pop.querySelectorAll('[data-item]').forEach((el) => {
+    el.onclick = () => {
+      const id = el.dataset.item;
+      if (ctxUI.items.has(id)) ctxUI.items.delete(id); else { ctxUI.items.add(id); loadCtxItem(t, id); }
+      renderCtxPop();
+    };
+  });
+  const r = chip.getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.right - 420, innerWidth - 428)) + 'px';
+  pop.style.bottom = (innerHeight - r.top + 8) + 'px';
+  pop.hidden = false;
+}
+function initCtxUI() {
+  $('ctxChip').onclick = (e) => { e.stopPropagation(); if (ctxUI.open) closeCtxPop(); else openCtxPop(); };
+  document.addEventListener('click', (e) => {
+    if (!ctxUI.open) return;
+    // a row click re-renders the popover, so its target may already be detached
+    if (!e.target.isConnected || $('ctxPop').contains(e.target) || $('ctxChip').contains(e.target)) return;
+    closeCtxPop();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && ctxUI.open) closeCtxPop(); });
+}
+
+function initJobsUI() {
+  $('jobsChip').onclick = (e) => { e.stopPropagation(); if (jobsUI.open) closeJobsPop(); else openJobsPop(); };
+  document.addEventListener('click', (e) => {
+    if (!jobsUI.open) return;
+    if ($('jobsPop').contains(e.target) || $('jobsChip').contains(e.target) || (e.target.closest && e.target.closest('.jobchip'))) return;
+    closeJobsPop();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && jobsUI.open) closeJobsPop(); });
+  // live clocks on running jobs
+  setInterval(() => {
+    const t = activeTab();
+    if (!t || !runningJobs(t).length) return;
+    document.querySelectorAll('[data-job-meta]').forEach((el) => {
+      const j = (t.jobs || []).find((x) => String(x.id) === el.dataset.jobMeta);
+      if (j) el.textContent = jobMeta(j);
+    });
+  }, 1000);
+  addEventListener('resize', () => { if (jobsUI.open) renderJobsPop(); });
+}
+
 function renderTurn(tab, tr) {
+  if (tr.kind === 'user' && !tr.pending) {
+    const n = parseJobNote(tr.text);
+    if (n) return renderJobNote(tab, tr, n);
+  }
   const el = document.createElement('div');
   el.className = 'turn ' + tr.kind;
   if (tr.kind === 'user') {
@@ -1254,6 +1834,72 @@ function renderTurn(tab, tr) {
     turnNodes.set(tr, { el, text: tr.text, sid: tab.sessionId });
   } else if (tr.kind === 'error') {
     el.textContent = tr.text;
+  } else if (tr.kind === 'reasoning') {
+    // The model's thinking: collapsed to one quiet line by default, click to
+    // read it. It never mixes with the answer's prose.
+    // The block is rebuilt on every streamed chunk, so its node is reused the
+    // same way assistant prose is: a fresh .rbody would start at scrollTop 0,
+    // which makes a long block jump back to its first word with every token.
+    let st = reasoningNodes.get(tr);
+    if (!st) {
+      const node = document.createElement('div');
+      node.className = 'turn reasoning' + (tr.open ? ' open' : '');
+      const head = document.createElement('button');
+      head.type = 'button';
+      head.className = 'rhead';
+      head.innerHTML = '<span class="rchev">▸</span><span class="tlabel">Thinking</span>' +
+        '<span class="rprev"></span>';
+      const prev = head.querySelector('.rprev');
+      const body = document.createElement('div');
+      body.className = 'rbody';
+      // A text node we extend in place: replacing the text would also drop the
+      // reader's scroll offset mid-block.
+      const txt = document.createTextNode('');
+      body.appendChild(txt);
+      node.appendChild(head);
+      node.appendChild(body);
+      st = { el: node, head, prev, body, txt, text: '', open: !!tr.open, stuck: true, pinTop: 0, pinnedAt: 0 };
+      // Follow the tail while streaming, but stop the moment the reader scrolls
+      // up: reading earlier thinking must not be yanked away by new tokens.
+      // Re-attaching the node (a tab switch re-renders the transcript) makes the
+      // browser reset scrollTop to 0, which fires `scroll` just like a reader
+      // gesture does. A jump to the very top that lands right after one of our
+      // own pinning writes is that reset; a deliberate scroll to the top comes
+      // later, so the timestamp tells them apart.
+      body.addEventListener('scroll', () => {
+        if (body.scrollTop === st.pinTop) return;
+        if (body.scrollTop === 0 && st.pinTop > 0 && performance.now() - st.pinnedAt < 100) return;
+        st.stuck = bodyAtBottom(body);
+      }, { passive: true });
+      head.onclick = () => {
+        tr.open = !tr.open; tr.touched = true;
+        rerender();
+      };
+      reasoningNodes.set(tr, st);
+    }
+    const open = !!tr.open;
+    if (open !== st.open) {
+      st.open = open;
+      st.el.classList.toggle('open', open);
+      // Opening (or reopening) lands on the newest thinking, not the first line.
+      if (open) { st.stuck = true; pinReasoning(st); }
+    }
+    st.head.title = open ? 'Hide thinking' : 'Show thinking';
+    const text = String(tr.text || '');
+    if (text !== st.text) {
+      // Extend the text node in place; replacing it would also reset the
+      // reader's scroll offset mid-block.
+      if (text.startsWith(st.text)) st.txt.appendData(text.slice(st.text.length));
+      else st.txt.data = text; // resumed session / rewritten block
+      st.text = text;
+      st.prev.textContent = text.replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (open) pinReasoning(st);
+    } else if (open && st.stuck) {
+      // Re-attached by a re-render (tab switch, transcript rebuild): keep the
+      // block parked on the newest thinking instead of falling back to the top.
+      pinReasoning(st);
+    }
+    return st.el;
   } else if (tr.kind === 'thinking') {
     el.innerHTML = '<span class="dots"><i></i><i></i><i></i></span><span class="tlabel">Thinking</span>';
   } else if (tr.kind === 'tools') {
@@ -1309,6 +1955,8 @@ function renderTurn(tab, tr) {
     } else {
       for (const c of tr.calls) el.appendChild(renderTool(tab, c));
     }
+  } else if (tr.kind === 'ask') {
+    el.appendChild(renderAsk(tr));
   } else if (tr.kind === 'system') {
     el.textContent = tr.text;
   }
@@ -1318,7 +1966,7 @@ function renderTurn(tab, tr) {
 function toolArgLabel(c) {
   try {
     const o = JSON.parse(c.args);
-    return o.path || o.pattern || o.command || c.args || '';
+    return o.path || o.pattern || o.command || o.code || o.question || (o.questions && o.questions.map((q) => q.question).join(' · ')) || c.args || '';
   } catch (_) { return c.args || ''; }
 }
 
@@ -1338,10 +1986,42 @@ function toolPillArg(c) {
 let tickerOn = true;
 try { tickerOn = localStorage.getItem('blocks.ticker.v2') !== '0'; } catch (_) {}
 
-// the newest thing the agent is doing, across this tab's turns
-function tickerState(tab) {
+// tickerRounds splits a tab's turns into rounds. A round starts at a user
+// message (back-to-back messages share one round) and runs until the next.
+// Each round remembers its anchor — the index of its LAST user turn — and its
+// end — the index of its LAST turn of any kind, after which its ticker line is
+// drawn — and a key object (its first turn) that
+// holds the round's open/closed state and its reused DOM line. Only the
+// current round (the newest one that is not just queued messages) can be live.
+function tickerRounds(tab) {
+  const list = [];
+  let cur = null;
+  tab.turns.forEach((tr, i) => {
+    if (tr.kind === 'user') {
+      if (!cur || cur.hasWork || !cur.leadUser) {
+        cur = { key: tr, turns: [], anchor: -1, leadUser: true, hasWork: false, queued: true, current: false };
+        list.push(cur);
+      }
+      cur.anchor = i;
+      if (!tr.pending) cur.queued = false;
+    } else {
+      if (!cur) { cur = { key: tr, turns: [], anchor: -1, leadUser: false, hasWork: false, queued: false, current: false }; list.push(cur); }
+      if (tr.kind !== 'thinking') cur.hasWork = true;
+    }
+    cur.turns.push(tr);
+    cur.end = i;
+  });
+  for (let i = list.length - 1; i >= 0; i--) if (!list[i].queued) { list[i].current = true; break; }
+  const byEnd = new Map();
+  for (const r of list) byEnd.set(r.end, r);
+  return { list, byEnd };
+}
+
+// the newest thing the agent is doing, within one round's turns
+function tickerState(tab, round) {
+  const turns = round.turns;
   let last = null, total = 0, done = 0, denied = 0, pending = false;
-  for (const tr of tab.turns) {
+  for (const tr of turns) {
     if (tr.kind !== 'tools') continue;
     for (const c of tr.calls) {
       total++;
@@ -1351,49 +2031,117 @@ function tickerState(tab) {
     }
   }
   if (!last) { // nothing running: show the most recent finished call
-    for (let i = tab.turns.length - 1; i >= 0 && !last; i--) {
-      const tr = tab.turns[i];
+    for (let i = turns.length - 1; i >= 0 && !last; i--) {
+      const tr = turns[i];
       if (tr.kind === 'tools' && tr.calls.length) last = tr.calls[tr.calls.length - 1];
     }
   }
-  return { last, total, done, denied, pending };
+  // The reasoning block being streamed right now, if any: it must be the newest
+  // turn, otherwise the model has moved on (a tool is running, or it is writing
+  // the answer) and an older block's words would be stale.
+  const tail = round.current ? tab.turns[tab.turns.length - 1] : null;
+  const thought = tail && tail.kind === 'reasoning' ? tail : null;
+  // Whether this turn has ANY thinking to show in the expanded log; that alone
+  // is enough to give the run a ticker line, even with no tool calls.
+  const hasThought = turns.some((x) => x.kind === 'reasoning' && x.text);
+  return { last, total, done, denied, pending, thought, hasThought };
 }
 
-function tickerEl(tab) {
-  const s = tickerState(tab);
-  const line = document.createElement('div');
-  line.className = 'turn ticker';
-  if (!s.total) return line;
-  // Three states. A pending call: show the command executing right now.
-  // No call pending but the turn is still going: the model is thinking (or
-  // writing its reply), which is NOT idle. Only when the turn has ended is it
-  // idle, waiting for the user.
-  const thinking = tab.turns.some((x) => x.kind === 'thinking');
-  const working = !s.pending && (thinking || tab.busy);
-  const live = s.pending || working;
+// tickerPreview is the one-line gist of a reasoning block: its NEWEST words,
+// since that is what the model is chewing on right now. The tail is kept (with
+// a leading ellipsis) rather than the head, so the line always ends on the
+// token that just arrived.
+const TICKER_PREVIEW = 120;
+function tickerPreview(text) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  return s.length > TICKER_PREVIEW ? '…' + s.slice(-(TICKER_PREVIEW - 1)) : s;
+}
+
+// The ticker node is reused across renders: streamed reasoning repaints the
+// transcript on every chunk, and a freshly built line would restart the
+// spinner's CSS animation each time (making it look frozen). Only the icon is
+// swapped, and only when the state actually changes.
+const tickerNodes = new WeakMap(); // round key -> { el, icon, name, arg, prog, denied }
+function tickerEl(tab, round) {
+  const s = tickerState(tab, round);
+  // Nothing to tick yet: no tool call has run and no reasoning has streamed.
+  // Returning null keeps the transcript from ending on an empty line; once
+  // either exists the line stays, so a turn's thinking is never silently lost.
+  if (!s.total && !s.hasThought) return null;
+  // Four states. A pending call: show the command executing right now.
+  // Nothing pending but reasoning is streaming: the model is thinking, and the
+  // line previews that thinking. Nothing pending but the turn is still going:
+  // it is writing its reply, which is NOT idle. Only when the turn has ended
+  // is it idle, waiting for the user.
+  // Only the current round can be working; earlier rounds are finished, even
+  // if a call never reported back.
+  const thinking = round.current && tab.turns.some((x) => x.kind === 'thinking');
+  const working = round.current && !s.pending && (thinking || tab.busy);
+  const live = (s.pending && round.current) || working;
   const cls = live ? '' : s.denied ? 'err' : '';
-  const icon = live
-    ? '<span class="tspin"></span>'
-    : `<span class="tdot ${cls}"></span>`;
+  // The line shows what is happening: the running command, else the thinking
+  // that is streaming (previewed word by word, since that is what the model is
+  // doing), else "writing". Once the turn ends it is idle, waiting for you.
   let name, arg;
-  if (s.pending && s.last) { name = s.last.tool; arg = toolPillArg(s.last); }
+  if (s.pending && s.last && round.current) { name = s.last.tool; arg = toolPillArg(s.last); }
+  else if (working && s.thought) { name = 'thinking'; arg = tickerPreview(s.thought.text); }
   else if (working) { name = thinking ? 'thinking' : 'writing'; arg = ''; }
-  else { name = 'idle'; arg = 'waiting for you'; }
-  line.innerHTML = icon +
-    `<span class="tname">${esc(name)}</span>` +
-    `<span class="targ" title="${esc(arg)}">${esc(arg)}</span>` +
-    `<span class="tsep">·</span><span class="tprog">${s.done}/${s.total}</span>` +
-    (s.denied ? `<span class="tsep">·</span><span class="tprog"><b>${s.denied} denied</b></span>` : '');
-  line.title = 'Tool activity — click to expand all calls';
-  line.onclick = () => { tab.tickerOpen = !tab.tickerOpen; rerender(); };
-  return line;
+  else if (round.current) { name = 'idle'; arg = 'waiting for you'; }
+  else { name = 'done'; arg = s.last ? toolPillArg(s.last) : ''; }
+
+  const key = round.key;
+  let st = tickerNodes.get(key);
+  if (!st) {
+    const el = document.createElement('div');
+    el.className = 'turn ticker';
+    el.innerHTML = '<span class="tspin"></span><span class="tname"></span>' +
+      '<span class="targ"></span><span class="tsep">·</span><span class="tprog"></span>' +
+      '<span class="tsep tsep-denied">·</span><span class="tprog tdenied"></span>';
+    el.title = 'Activity — click to expand thinking and all tool calls';
+    el.onclick = () => { key.tickerOpen = !key.tickerOpen; rerender(); };
+    st = {
+      el, iconState: 'spin',
+      icon: el.querySelector('.tspin'),
+      name: el.querySelector('.tname'),
+      arg: el.querySelector('.targ'),
+      sepProg: el.querySelector('.tsep'),
+      prog: el.querySelector('.tprog'),
+      sepDenied: el.querySelector('.tsep-denied'),
+      denied: el.querySelector('.tdenied'),
+    };
+    tickerNodes.set(key, st);
+  }
+  // spinner while live, status dot at rest
+  const want = live ? 'spin' : 'dot';
+  if (want !== st.iconState) {
+    st.iconState = want;
+    const ico = document.createElement('span');
+    ico.className = want === 'spin' ? 'tspin' : 'tdot';
+    st.el.replaceChild(ico, st.icon);
+    st.icon = ico;
+  }
+  if (!live) st.icon.className = 'tdot' + (cls ? ' ' + cls : '');
+  if (st.name.textContent !== name) st.name.textContent = name;
+  if (st.arg.textContent !== arg) st.arg.textContent = arg;
+  if (st.arg.title !== arg) st.arg.title = arg;
+  const prog = s.total ? `${s.done}/${s.total}` : '';
+  if (st.prog.textContent !== prog) st.prog.textContent = prog;
+  const showProg = !!s.total;
+  st.prog.hidden = !showProg;
+  st.sepProg.hidden = !showProg;
+  const denyShown = !!s.denied;
+  st.denied.textContent = denyShown ? `${s.denied} denied` : '';
+  st.denied.hidden = !denyShown;
+  st.sepDenied.hidden = !denyShown;
+  return st.el;
 }
 
 // tickerTailEl shows the last lines a running command has printed, right under
 // the ticker line, so output is visible without opening the full log.
 const TAIL_LINES = 8;
-function tickerTailEl(tab) {
-  const s = tickerState(tab);
+function tickerTailEl(tab, round) {
+  if (!round.current) return null;
+  const s = tickerState(tab, round);
   const c = s.pending && s.last;
   if (!c || !c.live) return null;
   const lines = c.live.replace(/\n+$/, '').split('\n');
@@ -1401,7 +2149,7 @@ function tickerTailEl(tab) {
   el.className = 'turn ticker-tail hl';
   el.innerHTML = highlightOutput(lines.slice(-TAIL_LINES).join('\n'));
   el.title = 'Live output — click to open the full log';
-  el.onclick = () => { tab.tickerOpen = true; rerender(); };
+  el.onclick = () => { round.key.tickerOpen = true; rerender(); };
   return el;
 }
 
@@ -1409,27 +2157,35 @@ function tickerTailEl(tab) {
 function collapseRail(onCollapse) {
   const rail = document.createElement('button');
   rail.className = 'tools-rail';
-  rail.title = 'Collapse tool calls';
-  rail.setAttribute('aria-label', 'Collapse tool calls');
+  rail.title = 'Collapse activity';
+  rail.setAttribute('aria-label', 'Collapse activity');
   rail.onclick = (e) => { e.stopPropagation(); onCollapse(); };
   return rail;
 }
 
-// the raw list, only built on demand
-function tickerOpenEl(tab) {
+// the raw log, only built on demand: the model's thinking and its tool calls,
+// in the order they happened
+function tickerOpenEl(tab, round) {
   const wrap = document.createElement('div');
   wrap.className = 'turn tool-log';
-  for (const tr of tab.turns) {
+  for (const tr of round.turns) {
+    if (tr.kind === 'reasoning') {
+      // Opening the log is how you read the thinking, so its blocks start
+      // expanded here. A block the user collapsed by hand stays collapsed.
+      if (!tr.touched) tr.open = true;
+      wrap.appendChild(renderTurn(tab, tr));
+      continue;
+    }
     if (tr.kind !== 'tools') continue;
     for (const c of tr.calls) wrap.appendChild(renderTool(tab, c));
   }
   const hide = document.createElement('button');
   hide.className = 'pill pill-more';
   hide.textContent = 'collapse';
-  hide.onclick = () => { tab.tickerOpen = false; rerender(); };
+  hide.onclick = () => { round.key.tickerOpen = false; rerender(); };
   wrap.insertBefore(hide, wrap.firstChild);
   wrap.classList.add('is-expanded');
-  wrap.appendChild(collapseRail(() => { tab.tickerOpen = false; rerender(); }));
+  wrap.appendChild(collapseRail(() => { round.key.tickerOpen = false; rerender(); }));
   return wrap;
 }
 
@@ -1512,9 +2268,12 @@ function renderTool(tab, c) {
   // Command lines and file contents are highlighted so a long command or a
   // diff is scannable. highlightCommand already escapes, so nothing here may
   // be passed through esc() a second time.
+  // loc's js tool: the whole script, highlighted as JavaScript.
   const cmdHtml = c.tool === 'bash'
     ? `<div class="tcmd hl">${highlightCommand(toolArgLabel(c))}</div>`
-    : '';
+    : c.tool === 'js'
+      ? `<div class="tcmd tcode hl">${highlightFile(String(toolArgLabel(c)), 'script.js')}</div>`
+      : '';
 
   const load = () => {
     if (body.dataset.loaded) return;
@@ -1526,6 +2285,8 @@ function renderTool(tab, c) {
         '<div class="tloading">running…</div>';
       const out = body.querySelector('.tresult.live');
       if (out) requestAnimationFrame(() => { out.scrollTop = out.scrollHeight; });
+      const rb = body.querySelector('.rbody');
+      if(rb) requestAnimationFrame(() => { rb.scrollTop = rb.scrollHeight; });
       return;
     }
     body.dataset.loaded = '1';
@@ -1593,6 +2354,8 @@ function renderTool(tab, c) {
   if (c.open == null && c.pending && c.live) c.open = true;
   if (c.open) { d.open = true; load(); }
   wrap.appendChild(d);
+  const chips = jobChips(tab, c);
+  if (chips) wrap.appendChild(chips);
   return wrap;
 }
 
@@ -1606,6 +2369,30 @@ function renderTool(tab, c) {
 // back through history isn't yanked away.
 function atBottom() {
   return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120;
+}
+// bodyAtBottom is atBottom for a scrolling sub-box (the reasoning body), which
+// is pinned to its own tail while thinking streams in.
+function bodyAtBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+}
+// pinReasoning sends a thinking block to its newest line. The write is repeated
+// on the next frame because a node that has just been (re)attached — a tab
+// switch re-renders the transcript — has no layout yet when it is first set, so
+// the browser would leave it at the top.
+function pinReasoning(st) {
+  if (!st.stuck) return false;
+  const go = () => {
+    if (!st.stuck || !st.body.isConnected) return;
+    st.body.scrollTop = st.body.scrollHeight;
+    st.pinTop = st.body.scrollTop; // remember our own write, see below
+    st.pinnedAt = performance.now();
+  };
+  go();
+  if (!st.pinQueued) {
+    st.pinQueued = true;
+    requestAnimationFrame(() => { st.pinQueued = false; go(); });
+  }
+  return true;
 }
 // restoring guards the scroll listener from mistaking our own programmatic
 // scrollTop writes (which fire `scroll`) for the user scrolling.
@@ -1703,11 +2490,12 @@ function updateComposer() {
   $('modelName').textContent = activeChatModel() || '—';
   const nitroChip = $('nitroChip');
   if (nitroChip) {
-    nitroChip.hidden = isClaude();
-    nitroChip.firstChild.textContent = state.settings.nitro ? 'Nitro ' : 'Normal ';
-    nitroChip.classList.toggle('on', !!state.settings.nitro);
+    nitroChip.hidden = isClaude() || isLocal();
+    const nitro = !!llmForTab(t).nitro;
+    nitroChip.firstChild.textContent = nitro ? 'Nitro ' : 'Normal ';
+    nitroChip.classList.toggle('on', nitro);
   }
-  const mode = MODES.find((m) => m.id === state.settings.mode) || MODES[0];
+  const mode = MODES.find((m) => m.id === tabMode(t)) || MODES[0];
   const modeChip = $('modeChip');
   if (modeChip) {
     $('modeName').textContent = mode.label;
@@ -1715,6 +2503,8 @@ function updateComposer() {
     modeChip.classList.toggle('warn', !!mode.warn);
     modeChip.title = mode.hint;
   }
+  renderJobsChip();
+  renderCtxChip();
   const rootLabel = $('rootLabel');
   const cr = composeRoot(t);
   rootLabel.textContent = t && t.root ? t.root : (cr ? 'new session in ' + basename(cr) : 'no folder');
@@ -1847,6 +2637,12 @@ async function reconcile(tab) {
   for (const [text, c] of counts) {
     for (let i = 0; i < c; i++) { tab.turns.push({ kind: 'user', text, pending: true }); changed = true; }
   }
+  if (j.jobs && JSON.stringify(j.jobs) !== JSON.stringify(tab.jobs || [])) {
+    tab.jobs = j.jobs;
+    renderTabs();
+    if (tab.id === state.activeId) renderJobsChip();
+    changed = true;
+  }
   if (changed && tab.id === state.activeId) {
     syncPermit();
     rerender();
@@ -1881,6 +2677,11 @@ function onEvent(e) {
   const tab = e.session_id ? tabBySession(e.session_id) : activeTab();
   if (!tab) return;
   switch (e.type) {
+    case 'jobs':
+      tab.jobs = e.jobs || [];
+      renderTabs();
+      if (tab.id === state.activeId) { renderJobsChip(); rerenderSoon(); }
+      return;
     case 'queued':
       // Optimistically rendered when the user pressed Enter; nothing to do.
       return;
@@ -1897,11 +2698,19 @@ function onEvent(e) {
         tab.turns = tab.turns.filter((x) => x !== pend);
         tab.turns.push(pend);
       } else tab.turns.push({ kind: 'user', text: e.text || '', images: e.images || [] });
+      // A job woke a session you aren't looking at: flag its tab.
+      if (parseJobNote(e.text) && tab.id !== state.activeId) { tab.woke = true; renderTabs(); }
+      // A turn the server started on its own (a background job ended while the
+      // session was idle): show it running.
+      if (!tab.busy) { addThinking(tab); setBusy(tab, true); }
       if (tab.id === state.activeId) rerender();
       return;
     }
     case 'token': {
       clearThinking(tab);
+      // The answer is starting: fold away the thinking that produced it unless
+      // the user deliberately opened it.
+      for (const x of tab.turns) if (x.kind === 'reasoning' && !x.touched) x.open = false;
       const last = tab.turns[tab.turns.length - 1];
       if (!last || last.kind !== 'assistant') {
         // The agent finished its commands and is writing prose again: seal the
@@ -1911,6 +2720,30 @@ function onEvent(e) {
       }
       tab.turns[tab.turns.length - 1].text += e.text || '';
       if (tab.id === state.activeId) rerender();
+      return;
+    }
+    case 'reasoning': {
+      // The model's thinking, streamed before (and separately from) the
+      // answer. It gets its own collapsing block so the transcript can show
+      // reasoning without turning it into prose.
+      clearThinking(tab);
+      const last = tab.turns[tab.turns.length - 1];
+      // No readable text (omitted/redacted thinking): don't open an empty block.
+      if (!String(e.text || '').trim() && (!last || last.kind !== 'reasoning')) {
+        if (tab.id === state.activeId) rerenderSoon();
+        return;
+      }
+      if (!last || last.kind !== 'reasoning') {
+        // A new round of thinking: seal the previous block so a long turn does
+        // not stack several open ones. A block the user opened stays open.
+        for (const x of tab.turns) if (x.kind === 'reasoning' && !x.touched) x.open = false;
+        tab.turns.push({ kind: 'reasoning', text: '', open: true });
+      }
+      const rt = tab.turns[tab.turns.length - 1];
+      rt.text += e.text || '';
+      // Auto-open while it streams; a manual collapse sticks for this block.
+      if (!rt.touched) rt.open = true;
+      if (tab.id === state.activeId) rerenderSoon();
       return;
     }
     case 'thinking':
@@ -1948,9 +2781,10 @@ function onEvent(e) {
       return;
     }
     case 'tool_result': {
+      // By id first: an answered question may have been added after the run.
       const run = tab.turns[tab.turns.length - 1];
-      if (run && run.kind === 'tools') {
-        const c = run.calls.find((x) => x.call_id === e.call_id) || run.calls[run.calls.length - 1];
+      const c = findCall(tab, e.call_id) || (run && run.kind === 'tools' ? run.calls[run.calls.length - 1] : null);
+      {
         if (c) {
           c.pending = false; c.ok = e.ok; c.text = e.text || ''; c.live = null;
           if (e.diff) c.diff = e.diff;
@@ -1963,7 +2797,15 @@ function onEvent(e) {
       if (tab.id === state.activeId) rerender();
       return;
     }
+    case 'answered':
+      // The question and the reply stay in the chat as their own entry.
+      clearThinking(tab);
+      tab.turns.push({ kind: 'ask', questions: e.questions || [], answers: e.answers || [] });
+      if (tab.pending && tab.pending.call_id === e.call_id) clearPending(tab);
+      if (tab.id === state.activeId) rerender();
+      return;
     case 'permission_request':
+    case 'question':
       tab.pending = e;
       if (tab.id === state.activeId) syncPermit();
       return;
@@ -1989,6 +2831,7 @@ function onEvent(e) {
       if (tab.id === state.activeId) rerender(true);
       return;
     case 'done':
+      refreshCtx(tab);
       clearThinking(tab);
       clearPending(tab);
       clearQueued(tab);
@@ -2005,6 +2848,7 @@ let permitButtons = [];
 function clearPermit() {
   $('permitHost').innerHTML = '';
   permitButtons = [];
+  askUI = null;
 }
 // syncPermit paints exactly the active tab's pending approval (or nothing).
 // Every tab switch, turn end and live event funnels through here, so a request
@@ -2028,6 +2872,7 @@ function clearQueued(tab) {
   for (const x of tab.turns) if (x.kind === 'user' && x.pending) x.pending = false;
 }
 function showPermit(e) {
+  if (e.questions) return showQuestion(e);
   let body;
   if (e.diff && e.diff.length) {
     body = renderDiff(e.diff);
@@ -2126,6 +2971,193 @@ document.addEventListener('keydown', (ev) => {
   }
 }, true);
 
+// renderAsk shows an answered question set in the transcript: each question
+// with what the user picked or typed (or that they skipped it).
+function renderAsk(tr) {
+  const box = document.createElement('div');
+  box.className = 'qa';
+  (tr.questions || []).forEach((q, i) => {
+    const a = (tr.answers || [])[i] || {};
+    const choices = a.dismissed ? [] : (a.choices || []);
+    const text = a.dismissed ? '' : (a.text || '').trim();
+    let ans;
+    if (!choices.length && !text) ans = '<span class="qa-skip">skipped</span>';
+    else ans = choices.map((c) => `<span class="qa-pick">${esc(c)}</span>`).join('') + (text ? `<span class="qa-text">${esc(text)}</span>` : '');
+    const row = document.createElement('div');
+    row.className = 'qa-row';
+    row.innerHTML = `
+      <div class="qa-q">${q.header ? `<span class="qa-head">${esc(q.header)}</span>` : ''}<span>${esc(q.question || '')}</span></div>
+      <div class="qa-a">${ans}</div>`;
+    box.appendChild(row);
+  });
+  return box;
+}
+
+// ---------- question card (ask_user) ----------
+// The model asks the user 1-4 questions at once; each is single choice (radio)
+// or multi_select (checkboxes), and each ends in a free-text row. It shares
+// the permission card's slot and lifecycle (tab.pending); answers go to
+// /answer, one per question. A lone single-choice question answers on the
+// first pick; anything else is answered with Enter or Submit.
+let askUI = null;
+function showQuestion(e) {
+  const qs = e.questions || [];
+  // Already showing this question set: keep the user's progress.
+  if (askUI && askUI.callId === e.call_id && $('permitHost').querySelector('.permit.ask')) return;
+  const many = qs.length > 1;
+  const instant = !many && qs.length === 1 && !qs[0].multi_select;
+  const host = $('permitHost');
+  const section = (q, k) => {
+    const multi = !!q.multi_select;
+    const rows = (q.options || []).map((o, i) => `
+        <div class="aopt" role="${multi ? 'checkbox' : 'radio'}" aria-checked="false" tabindex="-1" data-k="${k}" data-i="${i}">
+          <span class="akey">${i + 1}</span>
+          <span class="abody"><span class="alabel">${esc(o.label)}</span>${o.description ? `<span class="adesc">${esc(o.description)}</span>` : ''}</span>
+        </div>`).join('');
+    return `
+      <div class="asec">
+        ${many ? `<div class="asubhead"><span class="ahead">${esc(q.header || 'Question ' + (k + 1))}</span><span class="amode">${multi ? 'choose any' : 'choose one'}</span></div>` : ''}
+        <div class="aq">${esc(q.question || '')}</div>
+        ${!many && multi ? '<div class="amode solo">Choose any that apply</div>' : ''}
+        <div class="aopts${multi ? ' multi' : ''}" role="${multi ? 'group' : 'radiogroup'}">
+          ${rows}
+          <div class="aopt aother" data-k="${k}" data-i="-1">
+            <span class="akey">✎</span>
+            <input class="ainput" type="text" placeholder="${!(q.options || []).length ? 'Type your answer…' : multi || many ? 'Add a note or another answer…' : 'Something else…'}" spellcheck="false">
+          </div>
+        </div>
+      </div>`;
+  };
+  const title = many ? `${qs.length} questions` : (qs[0] && qs[0].header ? `<span class="ahead">${esc(qs[0].header)}</span>` : 'Question');
+  host.innerHTML = `
+    <div class="permit ask"><div class="card">
+      <div class="ptitle"><span class="dot"></span> ${title}</div>
+      ${qs.map(section).join('')}
+      <div class="prow">
+        ${instant ? '' : '<button class="btn primary" data-act="submit">Submit</button>'}
+        <button class="btn danger" data-act="skip">Skip</button>
+      </div>
+      <div class="pkbd">${instant && !(qs[0].options || []).length
+        ? 'Enter to send · Esc to skip'
+        : instant
+        ? `↑ ↓ to move · 1–${qs[0].options.length} to pick · Enter to confirm · Esc to skip`
+        : '↑ ↓ to move · 1–6 or Space to pick · Enter to submit · Esc to skip'}</div>
+    </div></div>`;
+  const secs = Array.from(host.querySelectorAll('.asec')).map((el, k) => ({
+    q: qs[k], multi: !!qs[k].multi_select, picked: new Set(),
+    rows: Array.from(el.querySelectorAll('.aopt:not(.aother)')),
+    otherRow: el.querySelector('.aother'), other: el.querySelector('.ainput'),
+  }));
+  // flat is the keyboard order: each section's options, then its text row.
+  const flat = [];
+  secs.forEach((s, k) => { s.rows.forEach((el, i) => flat.push({ k, i, el })); flat.push({ k, i: -1, el: s.otherRow }); });
+  askUI = { callId: e.call_id, secs, flat, instant, focus: 0 };
+  flat.forEach((f, j) => {
+    f.el.onmouseenter = () => setAskFocus(j, false);
+    f.el.onclick = () => { setAskFocus(j); if (f.i >= 0) pickAsk(f.k, f.i, true); };
+  });
+  secs.forEach((s, k) => {
+    s.other.onfocus = () => setAskFocus(flat.findIndex((f) => f.k === k && f.i < 0), false);
+    s.other.oninput = () => s.otherRow.classList.toggle('picked', !!s.other.value.trim());
+  });
+  host.querySelectorAll('[data-act]').forEach((b) => {
+    b.onclick = () => (b.dataset.act === 'skip' ? answerAsk(null) : submitAsk());
+  });
+  setAskFocus(0);
+}
+function setAskFocus(j, move = true) {
+  if (!askUI) return;
+  const n = askUI.flat.length;
+  askUI.focus = (j + n) % n;
+  askUI.flat.forEach((f, x) => f.el.classList.toggle('kbd-focus', x === askUI.focus));
+  if (!move) return;
+  const f = askUI.flat[askUI.focus];
+  if (f.i < 0) askUI.secs[f.k].other.focus();
+  else { f.el.focus({ preventScroll: true }); f.el.scrollIntoView({ block: 'nearest' }); }
+}
+// pickAsk acts on option i of question k. Single choice selects it (and, for
+// a lone question, answers at once; otherwise moves on to the next question).
+// Multi choice toggles it.
+function pickAsk(k, i, advance) {
+  if (!askUI) return;
+  const s = askUI.secs[k];
+  if (!s || !s.rows[i]) return;
+  if (s.multi) {
+    if (s.picked.has(i)) s.picked.delete(i); else s.picked.add(i);
+  } else {
+    if (askUI.instant) return answerAsk([{ choices: [s.q.options[i].label] }]);
+    s.picked = new Set([i]);
+  }
+  s.rows.forEach((el, x) => { el.classList.toggle('picked', s.picked.has(x)); el.setAttribute('aria-checked', String(s.picked.has(x))); });
+  if (!s.multi && advance && k + 1 < askUI.secs.length) {
+    setAskFocus(askUI.flat.findIndex((f) => f.k === k + 1 && f.i === 0));
+  }
+}
+function collectAsk() {
+  return askUI.secs.map((s) => ({
+    choices: [...s.picked].sort((x, y) => x - y).map((i) => s.q.options[i].label),
+    text: s.other.value.trim(),
+  }));
+}
+function submitAsk() {
+  if (!askUI) return;
+  const answers = collectAsk();
+  if (!answers.some((x) => x.choices.length || x.text)) {
+    // Nothing chosen yet: nudge instead of sending an empty answer.
+    const card = $('permitHost').querySelector('.card');
+    card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
+    return;
+  }
+  answerAsk(answers);
+}
+// answerAsk sends the replies for the active tab's question set (null skips
+// it). Like respondPermit, the session id comes from that tab so it can never
+// land elsewhere.
+function answerAsk(answers) {
+  const tab = activeTab();
+  const e = tab && tab.pending;
+  if (!e || !e.questions) return;
+  tab.pending = null;
+  clearPermit();
+  api('/answer', { id: e.call_id, session_id: tab.sessionId, answers: answers || [], dismissed: !answers });
+  focusInput();
+}
+document.addEventListener('keydown', (ev) => {
+  if (!askUI) return;
+  const inOther = askUI.secs.some((s) => s.other === ev.target);
+  // Typing in the composer (e.g. to send a message instead) stays untouched.
+  if (!inOther && (ev.target.tagName === 'TEXTAREA' || ev.target.tagName === 'INPUT')) return;
+  if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  const f = askUI.flat[askUI.focus];
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp' || (ev.key === 'Tab' && !inOther)) {
+    ev.preventDefault();
+    const d = ev.key === 'ArrowUp' || (ev.key === 'Tab' && ev.shiftKey) ? -1 : 1;
+    setAskFocus(askUI.focus + d);
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    if (askUI.instant && f.i >= 0) pickAsk(f.k, f.i);
+    else submitAsk();
+  } else if (ev.key === 'Escape') {
+    ev.preventDefault();
+    const s = askUI.secs[f.k];
+    if (inOther && s.other.value) { s.other.value = ''; s.other.oninput(); }
+    else answerAsk(null);
+  } else if (!inOther && ev.key === ' ') {
+    ev.preventDefault();
+    if (f.i >= 0) pickAsk(f.k, f.i, true);
+  } else if (!inOther && /^[1-9]$/.test(ev.key)) {
+    const i = Number(ev.key) - 1;
+    if (askUI.secs[f.k].rows[i]) {
+      ev.preventDefault();
+      setAskFocus(askUI.flat.findIndex((x) => x.k === f.k && x.i === i), false);
+      pickAsk(f.k, i, true);
+    }
+  } else if (!inOther && ev.key.length === 1) {
+    // Any other printable key starts a free-text answer for this question.
+    setAskFocus(askUI.flat.findIndex((x) => x.k === f.k && x.i < 0));
+  }
+}, true);
+
 // ---------- composer ----------
 function autosize() {
   const prev = composerBox.offsetHeight;
@@ -2153,8 +3185,21 @@ input.addEventListener('keydown', (ev) => {
     }
     if (ev.key === 'Escape') { ev.preventDefault(); clearGhost(); return; }
   }
+  if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && !ev.isComposing) { ev.preventDefault(); sendAllNow(); return; }
   if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); send(); }
 });
+
+// sendAllNow (Cmd/Ctrl+Enter) sends whatever is in the composer and then hands
+// every queued message to the running turn right away, like clicking
+// "send now" on a queued bubble. With nothing queued it is a plain send.
+async function sendAllNow() {
+  const t = activeTab();
+  if (!t) return;
+  if (input.value.trim() || (t.attachments && t.attachments.length)) await send();
+  if (!t.busy) return;
+  const first = t.turns.find((x) => x.kind === 'user' && x.pending && !x.sending);
+  if (first) await sendQueuedNow(t, first);
+}
 input.addEventListener('click', updateGhost);
 input.addEventListener('keyup', (ev) => { if (ev.key.startsWith('Arrow') || ev.key === 'End' || ev.key === 'Home') updateGhost(); });
 
@@ -2541,10 +3586,12 @@ async function openSession(tab, root) {
   tab.subs = null;
   tab.focusedSub = null;
   try {
-    const r = await api('/session', { root });
+    const r = await api('/session', { root, mode: tabMode(tab) });
     const j = await r.json();
     if (r.status >= 300) throw new Error(j.error || r.status);
     tab.sessionId = j.id;
+    tab.permMode = j.mode || 'default';
+    tab.llm = llmCamel(j.llm) || tab.llm;
     tab.projectId = j.project_id || '';
     tab.title = basename(root) || 'Session';
     touchRoot(tab);
@@ -2592,6 +3639,8 @@ async function resumeTab(tab, sessionId) {
     const j = await r.json();
     if (r.status >= 300) throw new Error(j.error || r.status);
     tab.sessionId = j.id;
+    tab.permMode = j.mode || 'default';
+    tab.llm = llmCamel(j.llm) || null;
     tab.root = j.root || '';
     tab.projectId = j.project_id || '';
     tab.title = j.title || basename(tab.root) || 'Session';
@@ -2615,10 +3664,23 @@ async function resumeTab(tab, sessionId) {
         if (m.duration_ms) msById.set(m.tool_call_id, m.duration_ms);
       }
     }
-    for (const m of msgs) {
+    // Answered questions go back where they happened: after the message
+    // count recorded when they were answered.
+    const asks = (j.asks || []).slice().sort((x, y) => (x.at || 0) - (y.at || 0));
+    let ai = 0;
+    const flushAsks = (upTo) => {
+      for (; ai < asks.length && (asks[ai].at || 0) <= upTo; ai++) {
+        tab.turns.push({ kind: 'ask', questions: asks[ai].questions || [], answers: asks[ai].answers || [] });
+      }
+    };
+    for (let mi = 0; mi < msgs.length; mi++) {
+      const m = msgs[mi];
+      flushAsks(mi);
       if (m.role === 'user') {
         tab.turns.push({ kind: 'user', text: m.content || '', images: m.images || [] });
       } else if (m.role === 'assistant') {
+        // Thinking comes before the answer it produced, so restore it first.
+        if (m.reasoning && m.reasoning.trim()) tab.turns.push({ kind: 'reasoning', text: m.reasoning, open: false });
         if (m.content) tab.turns.push({ kind: 'assistant', text: m.content });
         const calls = m.tool_calls || [];
         if (calls.length) {
@@ -2647,11 +3709,13 @@ async function resumeTab(tab, sessionId) {
         }
       }
     }
+    flushAsks(Infinity);
     // The session may have a turn in flight (it was already live in the
     // daemon). Restore the busy state, any approval it is blocked on and any
     // queued messages; the busy watcher clears them once the turn ends.
     tab.resuming = null;
     for (const text of (j.queue || [])) tab.turns.push({ kind: 'user', text, pending: true });
+    tab.jobs = j.jobs || [];
     tab.pending = j.pending || null;
     if (j.running) {
       const last = tab.turns[tab.turns.length - 1];
@@ -3032,15 +4096,24 @@ function openBrowser() { return openLibrary('recent'); }
 
 function openSettings() {
   const s = state.settings;
+  const tab = activeTab();
+  const hasSession = !!(tab && tab.sessionId);
+  const cur = llmForTab(tab);
   const host = $('permitHost');
+  const note = hasSession
+    ? 'Models apply to this session only.'
+    : 'Models apply to your next new session.';
   host.innerHTML = `
     <div class="permit"><div class="card settings">
       <div class="ptitle">Settings</div>
+      <div class="pwhy">${esc(note)}</div>
       <div class="sform">
         <label class="sfield">Provider
           <select id="sProvider">
             <option value="openrouter">OpenRouter</option>
             <option value="claude">Claude subscription</option>
+            <option value="loc">loc</option>
+            <option value="local">Local (Ollama)</option>
           </select>
         </label>
         <label class="sfield" id="sKeyRow">OpenRouter API key
@@ -3048,6 +4121,13 @@ function openSettings() {
         </label>
         <label class="sfield" id="sTokRow">Claude token
           <input id="sTok" type="password" value="${esc(s.claudeToken || '')}" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="sfield" id="sUrlRow">Local endpoint
+          <input id="sUrl" value="${esc(cur.localBaseUrl || '')}" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="sfield" id="sReasonRow">Reasoning switch
+          <input id="sReason" value="${esc(cur.localReason || '')}" spellcheck="false" autocomplete="off"
+                 placeholder="e.g. /no_think" />
         </label>
         <div class="sfield">Chat model<div class="combo" id="sChat"></div></div>
         <div class="sfield">Judge model<div class="combo" id="sJudge"></div></div>
@@ -3070,22 +4150,26 @@ function openSettings() {
 
   // Each provider keeps its own model pair; switching swaps the pickers.
   const models = {
-    openrouter: { chat: s.chatModel || DEFAULT_SETTINGS.chatModel, judge: s.judgeModel || DEFAULT_SETTINGS.judgeModel },
-    claude: { chat: s.claudeChatModel || DEFAULT_SETTINGS.claudeChatModel, judge: s.claudeJudgeModel || DEFAULT_SETTINGS.claudeJudgeModel },
+    openrouter: { chat: cur.chatModel || DEFAULT_SETTINGS.chatModel, judge: cur.judgeModel || DEFAULT_SETTINGS.judgeModel },
+    claude: { chat: cur.claudeChatModel || DEFAULT_SETTINGS.claudeChatModel, judge: cur.claudeJudgeModel || DEFAULT_SETTINGS.claudeJudgeModel },
+    local: { chat: cur.localChatModel || DEFAULT_SETTINGS.localChatModel, judge: cur.localJudgeModel || DEFAULT_SETTINGS.localJudgeModel },
   };
   const provSel = $('sProvider');
-  provSel.value = s.provider === 'claude' ? 'claude' : 'openrouter';
+  provSel.value = ['claude', 'loc', 'local'].includes(cur.provider) ? cur.provider : 'openrouter';
+  const mk = (p) => (p === 'loc' ? 'claude' : p);
   let prov = provSel.value;
   let chatPick, judgePick;
   const showProvider = () => {
-    $('sKeyRow').hidden = prov === 'claude';
-    $('sTokRow').hidden = prov !== 'claude';
-    chatPick = modelPicker($('sChat'), models[prov].chat);
-    judgePick = modelPicker($('sJudge'), models[prov].judge);
+    $('sKeyRow').hidden = prov !== 'openrouter' && prov !== 'loc';
+    $('sTokRow').hidden = !viaClaude(prov);
+    $('sUrlRow').hidden = prov !== 'local';
+    $('sReasonRow').hidden = prov !== 'local';
+    chatPick = modelPicker($('sChat'), models[mk(prov)].chat);
+    judgePick = modelPicker($('sJudge'), models[mk(prov)].judge);
     loadModels(prov, () => { chatPick.refresh(); judgePick.refresh(); });
   };
   provSel.onchange = () => {
-    models[prov] = { chat: chatPick.value().trim() || models[prov].chat, judge: judgePick.value().trim() || models[prov].judge };
+    models[mk(prov)] = { chat: chatPick.value().trim() || models[mk(prov)].chat, judge: judgePick.value().trim() || models[mk(prov)].judge };
     prov = provSel.value;
     showProvider();
   };
@@ -3093,39 +4177,44 @@ function openSettings() {
 
   $('sClose').onclick = () => { applyTheme(state.settings.theme); syncPermit(); focusInput(); };
   $('sSave').onclick = async () => {
-    models[prov] = { chat: chatPick.value().trim() || models[prov].chat, judge: judgePick.value().trim() || models[prov].judge };
-    state.settings = {
+    models[mk(prov)] = { chat: chatPick.value().trim() || models[mk(prov)].chat, judge: judgePick.value().trim() || models[mk(prov)].judge };
+    // The model wiring this session should use from now on.
+    const llm = {
       provider: prov,
-      apiKey: $('sKey').value.trim(),
-      claudeToken: $('sTok').value.trim(),
       chatModel: models.openrouter.chat,
       judgeModel: models.openrouter.judge,
       claudeChatModel: models.claude.chat,
       claudeJudgeModel: models.claude.judge,
-      theme: themeSel.value,
-      nitro: !!state.settings.nitro,
-      mode: state.settings.mode,
+      localBaseUrl: $('sUrl').value.trim() || DEFAULT_SETTINGS.localBaseUrl,
+      localChatModel: models.local.chat,
+      localJudgeModel: models.local.judge,
+      // Trimmed but allowed to be empty: clearing the switch leaves the model's
+      // own reasoning behaviour alone.
+      localReason: $('sReason').value.trim(),
+      nitro: !!cur.nitro,
     };
-    const st = state.settings;
-    applyTheme(st.theme);
-    await api('/config', {
-      provider: st.provider,
-      api_key: st.apiKey,
-      claude_token: st.claudeToken,
-      chat_model: st.chatModel,
-      judge_model: st.judgeModel,
-      claude_chat_model: st.claudeChatModel,
-      claude_judge_model: st.claudeJudgeModel,
-      theme: st.theme,
-      nitro: st.nitro,
-      mode: st.mode,
-    });
+    // Credentials and theme stay process-wide; models belong to the session.
+    const apiKey = $('sKey').value.trim();
+    const claudeToken = $('sTok').value.trim();
+    state.settings.apiKey = apiKey;
+    state.settings.claudeToken = claudeToken;
+    state.settings.theme = themeSel.value;
+    applyTheme(state.settings.theme);
+    // The template a fresh tab starts from is the latest choice set anywhere.
+    Object.assign(state.settings, llm);
+    if (tab) tab.llm = Object.assign({}, llm);
+    const body = Object.assign(
+      { api_key: apiKey, claude_token: claudeToken, theme: state.settings.theme },
+      llmPayload(llm),
+    );
+    if (hasSession) body.session_id = tab.sessionId;
+    await api('/config', body);
     host.innerHTML = '';
     updateComposer();
     if (!state.tabs.some((t) => t.root)) nativePickFolder();
     else focusInput();
   };
-  setTimeout(() => $(prov === 'claude' ? 'sTok' : 'sKey').focus(), 30);
+  setTimeout(() => $(viaClaude(prov) ? 'sTok' : prov === 'local' ? 'sUrl' : 'sKey').focus(), 30);
 }
 
 // loadModels fetches a provider's catalogue (cached until the provider
@@ -3143,7 +4232,7 @@ async function loadModels(provider, done) {
     if (r.ok && j.models) {
       // Claude's three tiers keep their order (Opus, Sonnet, Haiku).
       state.models = j.models.filter((m) => m && m.id);
-      if (provider !== 'claude') state.models.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
+      if (!viaClaude(provider)) state.models.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id));
       state.modelsLoaded = true;
     } else {
       state.modelsError = j.error || ('HTTP ' + r.status);
@@ -3291,34 +4380,84 @@ $('newTab').onclick = () => newTab();
 $('modelChip').onclick = openSettings;
 
 // Normal / Nitro routing toggle for the chat model. Nitro asks OpenRouter to
-// sort providers by throughput; the choice is persisted server-side and takes
-// effect on the next message without reopening the tab.
+// sort providers by throughput. It belongs to the active session: the toggle
+// only changes this session's model wiring, and takes effect on the next
+// message without reopening the tab. An empty tab (no session yet) just
+// updates the template the next new session will start from.
 $('nitroChip').onclick = async () => {
-  state.settings.nitro = !state.settings.nitro;
+  const t = activeTab();
+  const llm = Object.assign({}, llmForTab(t), { nitro: !llmForTab(t).nitro });
+  if (t) t.llm = Object.assign({}, llm);
+  // Keep the client-side template in sync so a new blank tab starts here.
+  Object.assign(state.settings, llm);
   updateComposer();
-  await api('/config', {
-    chat_model: state.settings.chatModel || '',
-    judge_model: state.settings.judgeModel || '',
-    nitro: state.settings.nitro,
-  });
+  const body = llmPayload(llm);
+  if (t && t.sessionId) body.session_id = t.sessionId;
+  await api('/config', body);
 };
 
-// Permission mode: click the chip for a menu, Shift+Tab cycles. Persisted with
-// the rest of settings; takes effect on the next tool call.
+// Permission mode: click the chip for a menu, Shift+Tab cycles. The mode
+// belongs to the active tab's session, so other tabs keep their own; it is
+// saved with the session and takes effect on the next tool call. A tab with no
+// session yet remembers the pick and passes it when the session is created.
+// A tab with no session yet (and no pick of its own) shows the default mode
+// from Settings, which is also what it passes when its session is created.
+function tabMode(t) { return (t && t.permMode) || state.settings.defaultMode || 'default'; }
 async function setMode(id) {
   if (!MODES.some((m) => m.id === id)) return;
-  state.settings.mode = id;
+  const t = activeTab();
+  if (!t) return;
+  const prev = tabMode(t);
+  t.permMode = id;
   updateComposer();
-  await api('/config', {
-    chat_model: state.settings.chatModel || '',
-    judge_model: state.settings.judgeModel || '',
-    mode: id,
-  });
+  if (!t.sessionId) return;
+  try {
+    const r = await api('/mode', { session_id: t.sessionId, mode: id });
+    if (r.status >= 300) throw new Error(r.status);
+  } catch (_) {
+    // Never show a mode the server is not enforcing.
+    if (t.permMode === id) t.permMode = prev;
+    updateComposer();
+  }
 }
 function cycleMode(dir) {
-  const cur = MODES.findIndex((m) => m.id === state.settings.mode);
+  const cur = MODES.findIndex((m) => m.id === tabMode(activeTab()));
   const next = MODES[((cur < 0 ? 0 : cur) + dir + MODES.length) % MODES.length];
   setMode(next.id);
+}
+function throttle(func, delay = 300) {
+  let timer = null;
+  let lastArgs = null;
+
+  return (...args) => {
+    // Always save the most recent arguments
+    lastArgs = args;
+
+    // If a timer is already running, just wait
+    if (timer) return;
+
+    // Execute immediately on the leading edge
+    func(...lastArgs);
+    lastArgs = null;
+
+    // Set the cooldown timer
+    const startTimer = () => {
+      timer = setTimeout(() => {
+        if (lastArgs) {
+          // If new arguments arrived during lockdown, execute them
+          func(...lastArgs);
+          lastArgs = null;
+          // Restart the timer to enforce the 300ms gap for subsequent events
+          startTimer();
+        } else {
+          // No new events arrived, clear the lock entirely
+          timer = null;
+        }
+      }, delay);
+    };
+
+    startTimer();
+  };
 }
 function toggleModeMenu(anchor) {
   const existing = document.querySelector('.chipmenu');
@@ -3326,10 +4465,36 @@ function toggleModeMenu(anchor) {
   const menu = document.createElement('div');
   menu.className = 'chipmenu';
   menu.innerHTML = MODES.map((m) => `
-    <button class="chipmenu-item${m.id === state.settings.mode ? ' on' : ''}${m.warn ? ' warn' : ''}" data-mode="${m.id}">
-      <span class="chipmenu-label">${m.label}</span>
-      <span class="chipmenu-hint">${m.hint}</span>
+    <button class="chipmenu-item${m.id === tabMode(activeTab()) ? ' on' : ''}${m.warn ? ' warn' : ''}" data-mode="${m.id}">
+      <span class="chipmenu-text">
+        <span class="chipmenu-label">${m.label}</span>
+        <span class="chipmenu-hint">${m.hint}</span>
+      </span>
+      <span class="chipmenu-default" role="radio" data-default="${m.id}" title="Default for new sessions"></span>
     </button>`).join('');
+  // The radio on the right marks the default mode new sessions start in.
+  const paintDefault = () => menu.querySelectorAll('.chipmenu-default').forEach((r) => {
+    const on = r.dataset.default === (state.settings.defaultMode || 'default');
+    r.classList.toggle('on', on);
+    r.setAttribute('aria-checked', on ? 'true' : 'false');
+  });
+  paintDefault();
+  menu.querySelectorAll('.chipmenu-default').forEach((r) => {
+    r.onclick = async (e) => {
+      e.stopPropagation();
+      const prev = state.settings.defaultMode;
+      state.settings.defaultMode = r.dataset.default;
+      paintDefault();
+      try {
+        const res = await api('/config', { default_mode: r.dataset.default });
+        if (res.status >= 300) throw new Error(res.status);
+      } catch (_) {
+        state.settings.defaultMode = prev;
+        paintDefault();
+      }
+      updateComposer();
+    };
+  });
   document.body.appendChild(menu);
   const r = anchor.getBoundingClientRect();
   menu.style.left = Math.round(r.left) + 'px';
@@ -3345,6 +4510,8 @@ function toggleModeMenu(anchor) {
   setTimeout(() => document.addEventListener('mousedown', away, true), 0);
 }
 $('modeChip').onclick = (e) => { e.stopPropagation(); toggleModeMenu($('modeChip')); };
+initJobsUI();
+initCtxUI();
 
 // Cmd/Ctrl+P quick session switcher; Cmd/Ctrl+K opens the library too.
 document.addEventListener('keydown', (e) => {
@@ -3399,9 +4566,15 @@ window.blocksHotkey = (cmd) => {
       judgeModel: cfg.judge_model || DEFAULT_SETTINGS.judgeModel,
       claudeChatModel: cfg.claude_chat_model || DEFAULT_SETTINGS.claudeChatModel,
       claudeJudgeModel: cfg.claude_judge_model || DEFAULT_SETTINGS.claudeJudgeModel,
+      localBaseUrl: cfg.local_base_url || DEFAULT_SETTINGS.localBaseUrl,
+      localChatModel: cfg.local_chat_model || DEFAULT_SETTINGS.localChatModel,
+      localJudgeModel: cfg.local_judge_model || DEFAULT_SETTINGS.localJudgeModel,
+      // Empty is meaningful here (reasoning left on), so only a missing key
+      // falls back to the default.
+      localReason: cfg.local_reason === undefined ? DEFAULT_SETTINGS.localReason : cfg.local_reason,
       theme: cfg.theme || DEFAULT_SETTINGS.theme,
       nitro: !!cfg.nitro,
-      mode: cfg.mode || DEFAULT_SETTINGS.mode,
+      defaultMode: cfg.default_mode || DEFAULT_SETTINGS.defaultMode,
     };
     applyTheme(state.settings.theme);
   } catch (_) {}

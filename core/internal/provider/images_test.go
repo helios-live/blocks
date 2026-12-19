@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 // A user message with images is sent as OpenAI content parts; plain messages

@@ -15,8 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/alex/blocks/core/internal/provider"
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/provider"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 // ToolPrefix is how Claude Code names tools served by the "blocks" MCP server.
@@ -41,6 +41,10 @@ var Models = []provider.Model{
 type Runner struct {
 	Bin   string
 	Token string
+	// Loc runs the turn as loc's tool mode: the model's only tool is loc's
+	// persistent JS context (tools.JSTool) and its system prompt is loc's
+	// small one, not blocks' own (the "loc" provider).
+	Loc bool
 }
 
 // MCP points Claude Code at the blocks tool server for one turn.
@@ -64,9 +68,13 @@ type TurnRequest struct {
 // Event is one decoded line of Claude Code's stream-json output, reduced to
 // what blocks needs.
 type Event struct {
-	// Kind: token | assistant | tool_results | result
+	// Kind: token | thinking | assistant | tool_results | result
 	Kind string
 	Text string
+	// Thinking is the model's reasoning: streamed incrementally on a
+	// "thinking" event, and carried whole on the "assistant" event's thinking
+	// blocks so the transcript can keep it.
+	Thinking string
 
 	// assistant
 	MessageID string
@@ -74,6 +82,10 @@ type Event struct {
 
 	// tool_results
 	Results []ToolResult
+
+	// Context is the prompt size of the API call behind an assistant
+	// event (input + cache read + cache write tokens), 0 when unreported.
+	Context int
 
 	// result
 	SessionID string
@@ -301,19 +313,26 @@ type line struct {
 	Event     *struct {
 		Type  string `json:"type"`
 		Delta struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
 		} `json:"delta"`
 	} `json:"event"`
 	Message *struct {
 		ID      string  `json:"id"`
 		Content []block `json:"content"`
+		Usage   *struct {
+			In         int `json:"input_tokens"`
+			CacheRead  int `json:"cache_read_input_tokens"`
+			CacheWrite int `json:"cache_creation_input_tokens"`
+		} `json:"usage"`
 	} `json:"message"`
 }
 
 type block struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
@@ -342,18 +361,37 @@ func parse(r io.Reader, onEvent func(Event)) (string, *Event, error) {
 		}
 		switch l.Type {
 		case "stream_event":
-			if l.Event != nil && l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta" {
+			if l.Event == nil {
+				continue
+			}
+			switch {
+			case l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta":
 				emit(Event{Kind: "token", Text: l.Event.Delta.Text})
+			case l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "thinking_delta":
+				// Extended thinking streams on its own delta type, before the
+				// answer. Forward it separately so the UI can show it as a
+				// collapsible block rather than as prose.
+				// Some models stream thinking with no readable text (omitted or
+				// redacted, signature only); an empty delta would open an empty
+				// "Thinking" block in the UI, so it is dropped here.
+				if l.Event.Delta.Thinking != "" {
+					emit(Event{Kind: "thinking", Thinking: l.Event.Delta.Thinking})
+				}
 			}
 		case "assistant":
 			if l.Message == nil {
 				continue
 			}
 			ev := Event{Kind: "assistant", MessageID: l.Message.ID}
+			if u := l.Message.Usage; u != nil {
+				ev.Context = u.In + u.CacheRead + u.CacheWrite
+			}
 			for _, b := range l.Message.Content {
 				switch b.Type {
 				case "text":
 					ev.Text += b.Text
+				case "thinking":
+					ev.Thinking += b.Thinking
 				case "tool_use":
 					args := string(b.Input)
 					if args == "" {

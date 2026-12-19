@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 // TodoTool lets the model publish and update the session's task list. Each call

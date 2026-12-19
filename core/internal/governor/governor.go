@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alex/blocks/core/internal/provider"
-	"github.com/alex/blocks/core/internal/session"
-	"github.com/alex/blocks/core/internal/tools"
+	"github.com/helios-live/blocks/core/internal/provider"
+	"github.com/helios-live/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/tools"
 )
 
 type Verdict string
@@ -55,26 +55,28 @@ type Governor struct {
 	Judge Judge
 	// Strict, when true, escalates judge "allow" inside root to Ask too.
 	Strict bool
-	// Mode selects the operating mode (default | acceptEdits | plan | bypass).
+	// Mode selects the operating mode (default | acceptEdits | plan | folders | bypass).
 	Mode Mode
 }
 
-// Mode is the permission mode the user selected, mirroring the four modes of a
-// coding agent: normal (policy + judge), auto-accept in-root edits, read-only
-// planning, and full bypass.
+// Mode is the permission mode the user selected: normal (policy + judge),
+// auto-accept in-root edits, read-only planning, folder permissions (every call
+// allowed, but reaching outside the project still asks), and full bypass (YOLO:
+// nothing asks, outside folders included).
 type Mode string
 
 const (
 	ModeDefault     Mode = "default"
 	ModeAcceptEdits Mode = "acceptEdits"
 	ModePlan        Mode = "plan"
+	ModeFolders     Mode = "folders"
 	ModeBypass      Mode = "bypass"
 )
 
 // ValidMode reports whether m names a known mode.
 func ValidMode(m string) bool {
 	switch Mode(m) {
-	case ModeDefault, ModeAcceptEdits, ModePlan, ModeBypass:
+	case ModeDefault, ModeAcceptEdits, ModePlan, ModeFolders, ModeBypass:
 		return true
 	}
 	return false
@@ -199,7 +201,7 @@ func (g *Governor) Evaluate(ctx context.Context, sess *session.Session, call ses
 			Root:     g.Root,
 			Summary:  summary,
 			Resolved: g.resolvePaths(args),
-			InRoot:   g.allInsideRoot(args),
+			InRoot:   g.callInsideRoot(call.Function.Name, args),
 		}
 		if sess != nil && sess.AllowedCapability(CapReadOutside) {
 			jr.ReadOutsideGranted = true
@@ -224,11 +226,13 @@ func (g *Governor) Evaluate(ctx context.Context, sess *session.Session, call ses
 func (g *Governor) modePolicy(tool string, args map[string]any) (Decision, bool) {
 	switch g.Mode {
 	case ModeBypass:
-		return Decision{Verdict: Allow, Layer: "mode", Reason: "bypass permissions is on"}, true
+		return Decision{Verdict: Allow, Layer: "mode", Reason: "YOLO mode is on"}, true
+	case ModeFolders:
+		return Decision{Verdict: Allow, Layer: "mode", Reason: "Folder Permissions mode is on"}, true
 	case ModePlan:
 		// Plan mode is read-only: reads and metadata pass, mutations are
 		// refused with a nudge to switch modes.
-		if tool == "read" || tool == "glob" || tool == "grep" || tool == "todo" {
+		if tool == "read" || tool == "glob" || tool == "grep" || tool == "todo" || tool == "ask_user" {
 			return Decision{}, false
 		}
 		// Looking at background jobs is read-only; killing one is not.
@@ -278,6 +282,9 @@ func (g *Governor) policy(tool string, args map[string]any) (Decision, bool) {
 	case "todo":
 		// Session task-list metadata: touches nothing on disk or the machine.
 		return Decision{Verdict: Allow, Layer: "policy", Reason: "task list metadata"}, true
+	case "ask_user":
+		// Asking the user a question touches nothing; the user is the gate.
+		return Decision{Verdict: Allow, Layer: "policy", Reason: "question for the user"}, true
 	case "job":
 		// Reads or stops a background command this session already started
 		// (and that the governor already cleared); it can reach nothing else.
@@ -465,6 +472,12 @@ func (g *Governor) bashPolicy(args map[string]any) (Decision, bool) {
 	return Decision{}, false
 }
 
+// harmlessDevice lists stream devices commands commonly redirect to; they are
+// not "outside the project" in any meaningful sense.
+var harmlessDevice = map[string]bool{
+	"/dev/null": true, "/dev/stdout": true, "/dev/stderr": true, "/dev/stdin": true,
+}
+
 func (g *Governor) commandTouchesOutsideRoot(cmd string) bool {
 	if g.Root == "" {
 		return false
@@ -475,10 +488,16 @@ func (g *Governor) commandTouchesOutsideRoot(cmd string) bool {
 	}
 	for _, f := range strings.Fields(cmd) {
 		f = strings.Trim(f, `"'`)
+		if f == "~" || strings.HasPrefix(f, "~/") {
+			return true
+		}
 		if !strings.HasPrefix(f, "/") {
 			continue
 		}
 		clean := filepath.Clean(f)
+		if harmlessDevice[clean] {
+			continue
+		}
 		if !tools.Within(rootAbs, clean) {
 			return true
 		}
@@ -508,6 +527,18 @@ func (g *Governor) allInsideRoot(args map[string]any) bool {
 	// error means the path is inside the project root.
 	_, err := tools.ResolvePath(g.Root, p)
 	return err == nil
+}
+
+// callInsideRoot reports whether a call stays inside the project root, for the
+// judge. Bash has no path argument: it runs with the project root as its
+// working directory (OS-jailed there), so it counts as inside unless the
+// command names an absolute or home path outside the root.
+func (g *Governor) callInsideRoot(tool string, args map[string]any) bool {
+	if tool == "bash" {
+		cmd, _ := args["command"].(string)
+		return !g.commandTouchesOutsideRoot(cmd)
+	}
+	return g.allInsideRoot(args)
 }
 
 // allInsideRootOrNoPath allows read-only tools that omit a path (search root).

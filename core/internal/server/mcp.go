@@ -6,9 +6,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/alex/blocks/core/internal/agent"
-	"github.com/alex/blocks/core/internal/claudecode"
-	"github.com/alex/blocks/core/internal/provider"
+	"github.com/helios-live/blocks/core/internal/agent"
+	"github.com/helios-live/blocks/core/internal/claudecode"
+	"github.com/helios-live/blocks/core/internal/provider"
 )
 
 // mcpHost serves each Claude Code turn's tools at /mcp/<id> (streamable HTTP

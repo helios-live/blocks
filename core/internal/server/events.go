@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"sync"
 
-	"github.com/alex/blocks/core/internal/agent"
-	"github.com/alex/blocks/core/internal/orchestrator"
+	"github.com/helios-live/blocks/core/internal/agent"
+	"github.com/helios-live/blocks/core/internal/orchestrator"
 )
 
 // client is one connected SSE consumer. It buffers events so a slow reader
@@ -29,11 +29,13 @@ func (c *client) push(ev agent.Event) {
 	if c.dead {
 		return
 	}
-	if ev.Type == "token" {
-		// Merge consecutive tokens into one queued event so a flood cannot
-		// crowd out control events. Drop only if even the merged backlog is
-		// huge.
-		if n := len(c.queue); n > 0 && c.queue[n-1].Type == "token" {
+	if ev.Type == "token" || ev.Type == "reasoning" {
+		// Merge consecutive streamed increments of the same kind into one
+		// queued event so a flood cannot crowd out control events. Drop only
+		// if even the merged backlog is huge. Reasoning is coalesced with its
+		// own kind (never merged into a token run) so it stays displayable on
+		// its own.
+		if n := len(c.queue); n > 0 && c.queue[n-1].Type == ev.Type {
 			c.queue[n-1].Text += ev.Text
 			c.signal()
 			return

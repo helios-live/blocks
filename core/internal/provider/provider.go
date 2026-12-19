@@ -1,5 +1,6 @@
 // Package provider implements an OpenAI-compatible chat client with streaming
-// and tool calling, targeting OpenRouter.
+// and tool calling. It targets any endpoint that speaks the OpenAI wire format:
+// OpenRouter by default, or a local runtime such as Ollama's /v1 route.
 package provider
 
 import (
@@ -13,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 type ToolSchema struct {
@@ -32,6 +33,13 @@ type ChatRequest struct {
 	Messages []session.Message `json:"messages"`
 	Tools    []ToolSchema      `json:"tools,omitempty"`
 	Stream   bool              `json:"stream"`
+	// Reason dropped into the system message as a "/no_think"-style switch.
+	// Local Qwen3 builds reason on every token unless told otherwise, which
+	// makes them unusably slow for tool loops, so the local provider sets this.
+	// It is appended to the system message rather than sent as a request field
+	// because Ollama's think/reasoning_effort flags only stop it *parsing* the
+	// reasoning out, leaving the same tokens in the visible content.
+	Reason string `json:"-"`
 }
 
 // MarshalJSON renders messages in the OpenAI wire format. A message with image
@@ -52,9 +60,18 @@ func (r ChatRequest) MarshalJSON() ([]byte, error) {
 		ToolCallID string             `json:"tool_call_id,omitempty"`
 		Name       string             `json:"name,omitempty"`
 	}
-	msgs := make([]wireMsg, 0, len(r.Messages))
+	msgs := make([]wireMsg, 0, len(r.Messages)+1)
+	sawSystem := false
 	for _, m := range r.Messages {
 		w := wireMsg{Role: m.Role, ToolCalls: m.ToolCalls, ToolCallID: m.ToolCallID, Name: m.Name}
+		// Append the reasoning switch to the system message. A system message
+		// never carries images, so it can skip the multimodal branch below.
+		if r.Reason != "" && m.Role == session.RoleSystem {
+			sawSystem = true
+			w.Content = strings.TrimSpace(m.Content + " " + r.Reason)
+			msgs = append(msgs, w)
+			continue
+		}
 		if len(m.Images) == 0 {
 			if m.Content != "" {
 				w.Content = m.Content
@@ -74,6 +91,11 @@ func (r ChatRequest) MarshalJSON() ([]byte, error) {
 		}
 		msgs = append(msgs, w)
 	}
+	// A request with no system message still needs the switch to reach the
+	// model, so prepend one.
+	if r.Reason != "" && !sawSystem {
+		msgs = append([]wireMsg{{Role: session.RoleSystem, Content: r.Reason}}, msgs...)
+	}
 	return json.Marshal(struct {
 		Model    string       `json:"model"`
 		Messages []wireMsg    `json:"messages"`
@@ -92,6 +114,10 @@ type Usage struct {
 type Delta struct {
 	Content   string
 	ToolCalls []ToolCallDelta
+	// Reasoning is a thinking increment. Local Qwen3 models stream their
+	// reasoning here (Ollama's OpenAI-compatible route uses "reasoning", and
+	// some servers spell it "reasoning_content"), separately from the answer.
+	Reasoning string
 }
 
 type ToolCallDelta struct {
@@ -105,6 +131,8 @@ type StreamResult struct {
 	Content   string
 	ToolCalls []session.ToolCall
 	Usage     *Usage
+	// Reasoning is the full thinking text, for callers that want to record it.
+	Reasoning string
 }
 
 type Client struct {
@@ -113,6 +141,9 @@ type Client struct {
 	HTTP    *http.Client
 	// ExtraHeaders are merged into every request (e.g. OpenRouter rankings).
 	ExtraHeaders map[string]string
+	// Reason, when set, is stamped into each request's system message (see
+	// ChatRequest.Reason). It carries the local provider's /no_think switch.
+	Reason string
 }
 
 func NewClient(baseURL, apiKey string) *Client {
@@ -130,7 +161,10 @@ type chatChunk struct {
 	Choices []struct {
 		Delta struct {
 			Content   string `json:"content"`
-			ToolCalls []struct {
+			Reasoning string `json:"reasoning"`
+			// Some OpenAI-compatible servers use this spelling instead.
+			ReasoningContent string `json:"reasoning_content"`
+			ToolCalls        []struct {
 				Index    int    `json:"index"`
 				ID       string `json:"id"`
 				Type     string `json:"type"`
@@ -153,6 +187,10 @@ type chatChunk struct {
 // increment. It returns the aggregated result when the stream ends.
 func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onDelta func(Delta)) (*StreamResult, error) {
 	req.Stream = true
+	// The client's switch wins only when the caller did not set one.
+	if req.Reason == "" {
+		req.Reason = c.Reason
+	}
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -221,6 +259,16 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onDelta func(D
 		if d.Content != "" {
 			result.Content += d.Content
 		}
+		// Thinking arrives on its own field, before (and separately from) the
+		// answer. Keep it out of Content so it never reaches the transcript as
+		// prose.
+		reasoning := d.Reasoning
+		if reasoning == "" {
+			reasoning = d.ReasoningContent
+		}
+		if reasoning != "" {
+			result.Reasoning += reasoning
+		}
 		for _, tc := range d.ToolCalls {
 			a := pending[tc.Index]
 			if a == nil {
@@ -238,7 +286,10 @@ func (c *Client) ChatStream(ctx context.Context, req ChatRequest, onDelta func(D
 		}
 		if onDelta != nil {
 			onDelta(Delta{
-				Content:   d.Content,
+				Content: d.Content,
+				// Thinking rides its own field so the UI can show it as a
+				// collapsible block instead of mixing it into the answer.
+				Reasoning: reasoning,
 				ToolCalls: toDeltas(d.ToolCalls),
 			})
 		}

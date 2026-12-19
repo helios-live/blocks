@@ -5,8 +5,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/alex/blocks/core/internal/session"
-	"github.com/alex/blocks/core/internal/tools"
+	"github.com/helios-live/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/tools"
 )
 
 // interjection lets the user push a queued message into a running turn

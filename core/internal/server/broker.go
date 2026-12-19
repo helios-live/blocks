@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/alex/blocks/core/internal/agent"
+	"github.com/helios-live/blocks/core/internal/agent"
 )
 
 // broker mediates permission escalations between the agent and the UI.

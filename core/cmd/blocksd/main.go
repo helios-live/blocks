@@ -10,7 +10,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/alex/blocks/core/internal/server"
+	"github.com/helios-live/blocks/core/internal/agent"
+	"github.com/helios-live/blocks/core/internal/server"
 )
 
 func env(k, def string) string {
@@ -21,9 +22,19 @@ func env(k, def string) string {
 }
 
 func main() {
+	// Usage: blocksd [--loc-no-instructions] [root]
+	// --loc-no-instructions keeps ~/.config/blocks/AGENTS.md / ~/.claude/CLAUDE.md
+	// out of the loc provider's prompt (other backends still get it).
 	root := ""
-	if len(os.Args) > 1 {
-		root = os.Args[1]
+	for _, a := range os.Args[1:] {
+		switch a {
+		case "--loc-no-instructions", "-loc-no-instructions":
+			agent.LocIgnoreInstructions = true
+		default:
+			if root == "" {
+				root = a
+			}
+		}
 	}
 	if root == "" {
 		root = os.Getenv("BLOCKS_ROOT")
@@ -39,6 +50,16 @@ func main() {
 		JudgeModel: os.Getenv("BLOCKS_JUDGE_MODEL"),
 		Root:       root,
 		Strict:     os.Getenv("BLOCKS_STRICT") == "1",
+		// Local provider (Ollama and friends). Left empty unless set so the
+		// saved setting wins, and the reasoning switch stays untouched unless
+		// explicitly given: an empty value is a valid choice.
+		Provider:        os.Getenv("BLOCKS_PROVIDER"),
+		LocalBaseURL:    os.Getenv("BLOCKS_LOCAL_URL"),
+		LocalChatModel:  os.Getenv("BLOCKS_LOCAL_MODEL"),
+		LocalJudgeModel: os.Getenv("BLOCKS_LOCAL_JUDGE_MODEL"),
+	}
+	if v, ok := os.LookupEnv("BLOCKS_LOCAL_REASON"); ok {
+		cfg.LocalReason, cfg.LocalReasonSet = v, true
 	}
 
 	srv := server.New(cfg)

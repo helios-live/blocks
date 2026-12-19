@@ -8,18 +8,19 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/alex/blocks/core/internal/claudecode"
-	"github.com/alex/blocks/core/internal/governor"
-	"github.com/alex/blocks/core/internal/orchestrator"
-	"github.com/alex/blocks/core/internal/provider"
-	"github.com/alex/blocks/core/internal/session"
-	"github.com/alex/blocks/core/internal/tools"
+	"github.com/helios-live/blocks/core/internal/claudecode"
+	"github.com/helios-live/blocks/core/internal/governor"
+	"github.com/helios-live/blocks/core/internal/orchestrator"
+	"github.com/helios-live/blocks/core/internal/provider"
+	"github.com/helios-live/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/tools"
 )
 
 type Event struct {
-	Type      string `json:"type"` // token | thinking | tool_call | tool_output | tool_result | permission_request | audit | error | done
+	Type      string `json:"type"` // token | reasoning | thinking | tool_call | tool_output | tool_result | permission_request | audit | error | done
 	SessionID string `json:"session_id,omitempty"`
 	Text      string `json:"text,omitempty"`
 	Tool      string `json:"tool,omitempty"`
@@ -42,6 +43,8 @@ type Event struct {
 	Diff []tools.DiffLine `json:"diff,omitempty"`
 	// DurationMS is how long the tool ran, on a tool_result event.
 	DurationMS float64 `json:"duration_ms,omitempty"`
+	// Jobs carries the js tool's background jobs on a "jobs" event.
+	Jobs []tools.LocJob `json:"jobs,omitempty"`
 	// Todos carries the session task list on a "todos" event.
 	Todos []session.Todo `json:"todos,omitempty"`
 	// Subagents carries the orchestrator board on a "subagents" event, grouped
@@ -49,6 +52,11 @@ type Event struct {
 	Subagents *orchestrator.Snapshot `json:"subagents,omitempty"`
 	// Images carries a user message's attachments on "user"/"queued" events.
 	Images []session.Image `json:"images,omitempty"`
+	// Questions carries an ask_user prompt on a "question" event, and the
+	// questions answered on an "answered" event.
+	Questions []tools.Question `json:"questions,omitempty"`
+	// Answers carries the user's replies on an "answered" event.
+	Answers []tools.Answer `json:"answers,omitempty"`
 }
 
 type Emit func(Event)
@@ -69,6 +77,9 @@ type PermitResponse struct {
 	// Scope grants a broader session capability instead of a one-off approval.
 	// Currently only "read_outside" (read-only tools outside the project root).
 	Scope string `json:"scope,omitempty"`
+	// Answers are the user's replies when the request was an ask_user
+	// question set, one per question. Nil means it was dismissed.
+	Answers []tools.Answer `json:"answers,omitempty"`
 }
 
 // PermissionBroker bridges escalations to the UI.
@@ -82,7 +93,11 @@ type Agent struct {
 	System   string
 	Tools    *tools.Registry
 	Governor *governor.Governor
-	MaxSteps int
+
+	// Instructions is the user's global instruction file (~/.config/blocks/AGENTS.md
+	// or ~/.claude/CLAUDE.md), appended to the system prompt of every turn. Nil
+	// when the user has none.
+	Instructions *InstructionFile
 
 	// mu guards the configurable fields below so the settings UI can swap the
 	// model or judge while a turn is in flight without racing its reads.
@@ -96,6 +111,11 @@ type Agent struct {
 
 	// Host serves this agent's tools to Claude Code over MCP.
 	Host ToolHost
+
+	// LocJobs, when set, gives the js tool a host for the background jobs a
+	// call starts: the UI hears about them and the session is woken when one
+	// ends unseen.
+	LocJobs func(callID string) *tools.JobHost
 
 	broker PermissionBroker
 
@@ -125,6 +145,9 @@ type Agent struct {
 	Jobs *tools.Jobs
 	// inter tracks a "send now" from the user; see interject.go.
 	inter interjection
+	// lastPrompt is the prompt_tokens the provider reported for the last
+	// model call (the context popup shows it next to its estimate).
+	lastPrompt atomic.Int64
 }
 
 // SetBroker wires the UI escalation channel.
@@ -176,6 +199,27 @@ func (a *Agent) cfg() (*provider.Client, string, *governor.Governor) {
 // Current reports the active provider, chat model and governor.
 func (a *Agent) Current() (*provider.Client, string, *governor.Governor) { return a.cfg() }
 
+// statusGuide teaches the ```status block the web UI renders as an action
+// inbox. It is shared with the loc provider, which otherwise uses loc's own prompt.
+const statusGuide = `Status cards: whenever a reply reports on work (what you did, what failed or is
+blocked, what the user has to do, or a choice they must make), write it as a
+fenced block tagged "status" holding JSON instead of prose. The app renders it
+as an interactive card. This applies to answers passed to finish() too. Use
+prose only for plain answers and explanations. Keys, all optional:
+  "headline": one line;
+  "decide": [{"q": question, "ctx": area, "options": [choices]}];
+  "todo": [{"title", "detail", "url", "cmd", "waits": what it waits on}] in order;
+  "done", "blocked", "skipped", "open": [text or {"text", "detail"}].
+Strings may use inline markdown; keep each item to a few words and don't repeat
+the card in prose. Example:
+` + "```status" + `
+{"headline": "PR #111 open; main is protected",
+ "done": [{"text": "Pushed af2052d", "detail": "42/42 pass"}],
+ "todo": [{"title": "Merge #111", "url": "https://…/pulls/111"},
+          {"title": "Tag v0.2.0", "cmd": "git tag v0.2.0 origin/main && git push origin v0.2.0", "waits": "merge"}],
+ "decide": [{"q": "Run go mod tidy in Commune now?", "options": ["Yes", "Later"]}]}
+` + "```"
+
 const defaultSystem = `You are blocks, a coding agent embedded in a desktop app.
 You help with software engineering tasks in the user's chosen project folder.
 
@@ -196,6 +240,12 @@ on each call, keep exactly one item in_progress, and mark items completed as you
 finish them. Skip it only for instant answers, such as a single read or a question
 you can answer directly.
 
+When you need the user's guidance (an ambiguous request, a real choice between
+approaches, or a tradeoff only they can make), use "ask_user" with a few clear
+options instead of guessing or ending your turn with a question.
+
+` + statusGuide + `
+
 All file paths are relative to the project root. Some tool calls require approval;
 if one is denied, adapt and continue or explain why you are blocked.`
 
@@ -206,12 +256,16 @@ func (a *Agent) Run(ctx context.Context, sess *session.Session, userText string,
 
 // RunPrompt is Run for a prompt that may carry image attachments.
 func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session.Prompt, emit Emit) error {
-	if a.MaxSteps <= 0 {
-		a.MaxSteps = 40
-	}
+	// The global instruction file, when the user has one, rides at the end of
+	// the system prompt so it can refine the built-in guidance without having
+	// to restate it. Both backends get it: the Claude path forwards this string
+	// as --system-prompt.
 	system := a.System
 	if system == "" {
 		system = defaultSystem
+	}
+	if block := a.Instructions.Block(); block != "" {
+		system += "\n\n" + block
 	}
 	// A fresh run starts with the queue drained, so any earlier "send now"
 	// has been honoured.
@@ -223,7 +277,9 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 
 	toolSchemas := a.toolSchemas()
 
-	for step := 0; step < a.MaxSteps; step++ {
+	// The round loop runs until the model stops asking for tools (and the user
+	// queue is empty). Cancellation is the only way out; there is no step cap.
+	for {
 		if ctx.Err() != nil {
 			emit(Event{Type: "error", Text: "cancelled"})
 			return ctx.Err()
@@ -235,7 +291,7 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 		a.takeInterject()
 		a.drainQueue(sess, emit)
 
-		msgs := append([]session.Message{{Role: session.RoleSystem, Content: system}}, sess.Snapshot()...)
+		msgs := append([]session.Message{{Role: session.RoleSystem, Content: system}}, sess.SnapshotForModel()...)
 		emit(Event{Type: "thinking"})
 		client, model, _ := a.cfg()
 		result, err := client.ChatStream(ctx, provider.ChatRequest{
@@ -243,6 +299,11 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 			Messages: msgs,
 			Tools:    toolSchemas,
 		}, func(d provider.Delta) {
+			// Thinking arrives before (and separately from) the answer, so it
+			// is surfaced as its own event and never mixed into the prose.
+			if d.Reasoning != "" {
+				emit(Event{Type: "reasoning", Text: d.Reasoning})
+			}
 			if d.Content != "" {
 				emit(Event{Type: "token", Text: d.Content})
 			}
@@ -252,10 +313,14 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 			return err
 		}
 
+		if result.Usage != nil && result.Usage.PromptTokens > 0 {
+			a.lastPrompt.Store(int64(result.Usage.PromptTokens))
+		}
 		sess.Append(session.Message{
 			Role:      session.RoleAssistant,
 			Content:   result.Content,
 			ToolCalls: result.ToolCalls,
+			// Reasoning: result.Reasoning,
 		})
 
 		if len(result.ToolCalls) == 0 {
@@ -286,8 +351,6 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 			})
 		}
 	}
-	emit(Event{Type: "error", Text: "reached max steps"})
-	return fmt.Errorf("max steps exceeded")
 }
 
 // timedRun runs the tool and records how long the run itself took. Time spent
@@ -337,9 +400,16 @@ func (a *Agent) runTool(ctx context.Context, sess *session.Session, call session
 	// read grant never lifts the write sandbox, and vice versa.
 	// live streams a running command's output to the UI as it is produced.
 	live := func(c context.Context) context.Context {
-		return tools.WithOutput(a.toolContext(c), func(chunk string) {
+		c = tools.WithOutput(a.toolContext(c), func(chunk string) {
 			emit(Event{Type: "tool_output", Tool: call.Function.Name, CallID: call.ID, Text: chunk})
 		})
+		if ask := a.asker(sess, call, emit); ask != nil {
+			c = tools.WithAsker(c, ask)
+		}
+		if a.LocJobs != nil {
+			c = tools.WithJobHost(c, a.LocJobs(call.ID))
+		}
+		return c
 	}
 	runCtx := live(a.accessContext(ctx, sess, call, approvedOnce))
 	switch dec.Verdict {
@@ -429,6 +499,11 @@ func (a *Agent) neededAccess(call session.ToolCall) tools.Access {
 // and the shell sandbox know what the user has actually allowed.
 func (a *Agent) accessContext(ctx context.Context, sess *session.Session, call session.ToolCall, once tools.Access) context.Context {
 	var acc tools.Access
+	// YOLO reaches outside the project without asking: every bit is granted,
+	// so file tools, the shell and fs.request folder grants never prompt.
+	if _, _, gov := a.cfg(); gov != nil && gov.Mode == governor.ModeBypass {
+		return tools.WithAccess(ctx, tools.AccessRead|tools.AccessWrite|tools.AccessExec)
+	}
 	if sess != nil {
 		if sess.AllowedCapability(governor.CapReadOutside) {
 			acc |= tools.AccessRead
@@ -478,6 +553,37 @@ func (a *Agent) askUser(ctx context.Context, sess *session.Session, call session
 		Diff:         a.editDiff(call),
 	})
 	return a.broker.Request(ctx, req)
+}
+
+// asker returns how an ask_user call reaches the user: a "question" event for
+// the UI, then a wait on the broker for the answer. Nil when nobody can answer
+// (no UI, or a subagent, which must never block the orchestrator's turn).
+func (a *Agent) asker(sess *session.Session, call session.ToolCall, emit Emit) tools.Asker {
+	if a.broker == nil || a.NoEscalation {
+		return nil
+	}
+	return func(ctx context.Context, qs []tools.Question) ([]tools.Answer, error) {
+		// A "send now" withdraws the question, just like an approval prompt.
+		actx, stop := a.untilInterject(ctx)
+		defer stop()
+		emit(Event{Type: "question", Tool: call.Function.Name, Args: call.Function.Arguments, CallID: call.ID, Questions: qs})
+		resp, err := a.broker.Request(actx, PermitRequest{ID: call.ID, Tool: call.Function.Name, Args: call.Function.Arguments})
+		if err != nil {
+			if ctx.Err() == nil && a.interjected() {
+				return nil, fmt.Errorf("the user sent a new message instead of answering; read it first")
+			}
+			return nil, err
+		}
+		// Keep the exchange in the transcript: live via "answered", and in
+		// the session so a reload shows it too.
+		if sess != nil {
+			qj, _ := json.Marshal(qs)
+			aj, _ := json.Marshal(resp.Answers)
+			sess.AddAsk(session.AskRecord{CallID: call.ID, Tool: call.Function.Name, Questions: qj, Answers: aj})
+		}
+		emit(Event{Type: "answered", Tool: call.Function.Name, CallID: call.ID, Questions: qs, Answers: resp.Answers})
+		return resp.Answers, nil
+	}
 }
 
 // editDiff computes the colored-preview diff for an edit awaiting approval. It
@@ -558,6 +664,9 @@ func (a *Agent) toolSchemas() []provider.ToolSchema {
 	all := a.Tools.All()
 	out := make([]provider.ToolSchema, 0, len(all))
 	for _, t := range all {
+		if t.Name() == "js" {
+			continue // the loc provider's own tool (see runClaude)
+		}
 		out = append(out, provider.ToolSchema{
 			Type: "function",
 			Function: provider.FunctionDef{

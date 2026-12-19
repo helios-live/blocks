@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alex/blocks/core/internal/agent"
+	"github.com/helios-live/blocks/core/internal/agent"
 )
 
 // sse writes one data line and flushes.

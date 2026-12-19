@@ -2,15 +2,17 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
 
-	"github.com/alex/blocks/core/internal/claudecode"
-	"github.com/alex/blocks/core/internal/provider"
-	"github.com/alex/blocks/core/internal/session"
-	"github.com/alex/blocks/core/internal/tools"
+	"github.com/helios-live/blocks/core/internal/claudecode"
+	"github.com/helios-live/blocks/core/internal/provider"
+	"github.com/helios-live/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/tools"
 )
 
 // ToolCaller runs one tool call that arrived over MCP and returns its output.
@@ -24,7 +26,25 @@ type ToolHost interface {
 
 const claudeToolNote = `
 
-Your tools come from the "blocks" MCP server: read, edit, write, glob, grep, delete, bash, job, todo and subagent are named mcp__blocks__<name>.`
+Your tools come from the "blocks" MCP server: read, edit, write, glob, grep, delete, bash, job, todo, ask_user and subagent are named mcp__blocks__<name>.`
+
+// systemPrint fingerprints a system prompt.
+func systemPrint(system string) string {
+	h := sha256.Sum256([]byte(system))
+	return hex.EncodeToString(h[:8])
+}
+
+// systemUpdate returns text to put ahead of the user's prompt when a resumed
+// Claude Code conversation has not seen the current system prompt (it keeps
+// the one it started with), and "" otherwise. A conversation recorded before
+// fingerprints existed (empty print) gets the update once.
+func systemUpdate(resumeID, seen, system string) string {
+	if resumeID == "" || system == "" || seen == systemPrint(system) {
+		return ""
+	}
+	return "<system-reminder>\nThe app's instructions changed since this conversation started. " +
+		"They replace your earlier system prompt:\n\n" + system + "\n</system-reminder>"
+}
 
 // runClaude executes one user turn through Claude Code. Claude Code owns the
 // model loop; every tool call comes back to runTool over MCP, so the governor,
@@ -36,11 +56,38 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 	}
 	_, model, _ := a.cfg()
 
+	// The loc provider: one tool, loc's JS context, and loc's own small
+	// prompt plus the status-block guide (no blocks tool guidance, no house rules: that is where its
+	// cost and speed come from). A script ends the task with finish(answer):
+	// the answer is shown at once and Claude's turn just closes ("ok").
+	schemas := a.toolSchemas()
+	note := claudeToolNote
+	if cc.Loc {
+		js := tools.JSTool{}
+		a.Tools.Add(js)
+		schemas = []provider.ToolSchema{{Type: "function", Function: provider.FunctionDef{
+			Name: js.Name(), Description: js.Description(), Parameters: js.Schema(),
+		}}}
+		p, err := tools.LocPrompt(a.Root())
+		if err != nil {
+			emit(Event{Type: "error", Text: err.Error()})
+			return err
+		}
+		system, note = a.locSystem(p), ""
+	}
+	var finMu sync.Mutex
+	var final *string
+	finished := func() *string {
+		finMu.Lock()
+		defer finMu.Unlock()
+		return final
+	}
+
 	// Approvals are answered one at a time, so tool calls run one at a time
 	// even when Claude Code issues them in parallel.
 	var toolMu sync.Mutex
 	var n atomic.Int64
-	mcp, closeTools := a.Host.Open(a.toolSchemas(), func(ctx context.Context, name, args string) (string, bool) {
+	mcp, closeTools := a.Host.Open(schemas, func(ctx context.Context, name, args string) (string, bool) {
 		toolMu.Lock()
 		defer toolMu.Unlock()
 		call := session.ToolCall{
@@ -57,6 +104,13 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 		// Claude Code owns the loop, so a "send now" reaches the model by
 		// riding along in this tool result.
 		out := res.Output
+		if ans, ok := tools.SplitFinished(out); cc.Loc && ok {
+			finMu.Lock()
+			final = &ans
+			finMu.Unlock()
+			emit(Event{Type: "token", Text: ans})
+			return "The answer was delivered to the user and the task is over. Reply with just: ok", false
+		}
 		if a.takeInterject() {
 			out += a.interjectNote(emit)
 		}
@@ -71,6 +125,9 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 			return ctx.Err()
 		}
 
+		finMu.Lock()
+		final = nil
+		finMu.Unlock()
 		resumeID, upTo := sess.Claude()
 		before := sess.Snapshot()
 		if upTo > len(before) {
@@ -87,6 +144,10 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 		prompt := strings.Join(texts, "\n\n")
 		if gap := replay(before[upTo:]); gap != "" {
 			prompt = gap + "\n\n" + prompt
+		}
+		sysPrint := systemPrint(system + note)
+		if upd := systemUpdate(resumeID, sess.ClaudeSystemPrint(), system+note); upd != "" {
+			prompt = upd + "\n\n" + prompt
 		}
 		for _, p := range inputs {
 			sess.Append(session.Message{Role: session.RoleUser, Content: p.Text, Images: p.Images})
@@ -109,26 +170,47 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 		sid, err := cc.Turn(ctx, claudecode.TurnRequest{
 			Cwd:      a.Root(),
 			Model:    model,
-			System:   system + claudeToolNote,
+			System:   system + note,
 			Prompt:   prompt,
 			Images:   images,
 			ResumeID: resumeID,
 			MCP:      mcp,
 		}, func(e claudecode.Event) {
+			if finished() != nil && (e.Kind == "token" || e.Kind == "thinking") {
+				return // the closing "ok" after finish()
+			}
 			switch e.Kind {
 			case "token":
 				emit(Event{Type: "token", Text: e.Text})
+			case "thinking":
+				emit(Event{Type: "reasoning", Text: e.Thinking})
 			case "assistant":
+				if e.Context > 0 {
+					a.lastPrompt.Store(int64(e.Context))
+				}
+				if fin := finished(); fin != nil && len(e.ToolCalls) == 0 {
+					// The closing "ok": the transcript keeps the answer
+					// instead, once.
+					if *fin == "" {
+						return
+					}
+					e.Text, e.Thinking = *fin, ""
+					empty := ""
+					finMu.Lock()
+					final = &empty
+					finMu.Unlock()
+				}
 				for _, c := range e.ToolCalls {
 					names[c.ID] = c.Function.Name
 				}
 				if pending != nil && pendingID == e.MessageID {
 					pending.Content += e.Text
+					pending.Reasoning += e.Thinking
 					pending.ToolCalls = append(pending.ToolCalls, e.ToolCalls...)
 					return
 				}
 				flush()
-				pending = &session.Message{Role: session.RoleAssistant, Content: e.Text, ToolCalls: e.ToolCalls}
+				pending = &session.Message{Role: session.RoleAssistant, Content: e.Text, Reasoning: e.Thinking, ToolCalls: e.ToolCalls}
 				pendingID = e.MessageID
 			case "tool_results":
 				flush()
@@ -139,8 +221,13 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 			}
 		})
 		flush()
+		if fin := finished(); fin != nil && *fin != "" {
+			// finish() but no closing message came: keep the answer anyway.
+			sess.Append(session.Message{Role: session.RoleAssistant, Content: *fin})
+		}
 		if sid != "" {
 			sess.SetClaude(sid)
+			sess.SetClaudeSystemPrint(sysPrint)
 		}
 		if err != nil {
 			if ctx.Err() != nil {

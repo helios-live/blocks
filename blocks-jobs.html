@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>blocks · background jobs (mockup)</title>
+<style>
+:root{--bg:#fff;--bg-chrome:#f7f7f8;--bg-elevated:#fff;--bg-user:#f0f0f1;--bg-hover:#ececee;--bg-code:#f6f6f7;
+--border:#e6e6e8;--border-strong:#d8d8db;--text:#1c1c1e;--text-soft:#57575c;--text-dim:#8a8a90;--accent:#2f6feb;
+--green:#1a7f4b;--red:#c0392b;--amber:#b7791f;--mono:ui-monospace,"SF Mono",Menlo,monospace;
+--sans:-apple-system,BlinkMacSystemFont,"Inter","Segoe UI",sans-serif;--radius:10px;--col:780px;color-scheme:light}
+:root[data-theme=dark]{--bg:#1c1c1e;--bg-chrome:#232326;--bg-elevated:#2a2a2e;--bg-user:#2c2c30;--bg-hover:#333338;
+--bg-code:#242428;--border:#34343a;--border-strong:#45454c;--text:#ececf0;--text-soft:#b6b6be;--text-dim:#8a8a94;
+--accent:#5b8def;--green:#4ec282;--red:#ef6a5a;--amber:#e0a84e;color-scheme:dark}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:var(--bg);color:var(--text);font:14px/1.6 var(--sans);-webkit-font-smoothing:antialiased}
+body{display:flex;flex-direction:column;overflow:hidden;user-select:none}
+.tabbar{height:38px;background:var(--bg-chrome);border-bottom:1px solid var(--border);display:flex;padding-left:78px}
+.tab{display:flex;align-items:center;gap:7px;padding:0 12px;min-width:170px;border-right:1px solid var(--border);color:var(--text-dim);font-size:12.5px;position:relative}
+.tab.active{background:var(--bg);color:var(--text)}
+.badge{width:15px;height:15px;border-radius:4px;background:linear-gradient(135deg,#6c8cff,#9b6cff)}
+.tab .wake{margin-left:auto;display:flex;align-items:center;gap:5px;font-size:11px;color:var(--amber)}
+.tab .wake i{width:7px;height:7px;border-radius:50%;background:var(--amber);box-shadow:0 0 0 3px color-mix(in srgb,var(--amber) 20%,transparent)}
+.tab .jobn{margin-left:auto;font:600 10.5px var(--mono);color:var(--text-dim);display:flex;align-items:center;gap:4px}
+.pulse{width:6px;height:6px;border-radius:50%;background:var(--green);animation:p 1.4s ease-in-out infinite}
+@keyframes p{50%{opacity:.25}}
+.header{height:46px;display:flex;align-items:center;padding:0 18px;border-bottom:1px solid var(--border);gap:10px}
+.header .title{font-size:13.5px;font-weight:600}.sp{flex:1}
+.root{font:11.5px var(--mono);color:var(--text-dim);background:var(--bg-code);padding:3px 8px;border-radius:6px}
+.btn{height:28px;padding:0 10px;border-radius:7px;border:1px solid var(--border);background:transparent;color:var(--text-soft);font:600 12px var(--sans);cursor:pointer}
+.btn:hover{background:var(--bg-hover);color:var(--text)}
+.main{flex:1;overflow:auto}
+.col{max-width:var(--col);margin:0 auto;padding:26px 24px 30px;display:flex;flex-direction:column;gap:14px}
+.label{font:600 10.5px var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--text-dim);margin-top:18px;border-top:1px dashed var(--border);padding-top:14px}
+.user{align-self:flex-end;background:var(--bg-user);padding:9px 14px;border-radius:14px;max-width:75%}
+.asst{color:var(--text)}
+.pill{display:inline-flex;align-items:center;gap:7px;font:12px var(--mono);color:var(--text-soft);background:var(--bg-code);border:1px solid var(--border);border-radius:7px;padding:3px 9px;align-self:flex-start}
+.pill b{font-weight:600;color:var(--text)}
+/* job started chip inside the tool run */
+.jobchip{display:inline-flex;align-items:center;gap:8px;font:12px var(--mono);border:1px solid var(--border);border-radius:999px;padding:3px 11px 3px 9px;align-self:flex-start;cursor:pointer;background:var(--bg-elevated)}
+.jobchip:hover{border-color:var(--border-strong)}
+.jobchip .id{color:var(--text-dim)}
+/* job ended event: system line, not a user bubble */
+.ev{align-self:stretch;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg-elevated);overflow:hidden}
+.ev .row{display:flex;align-items:center;gap:10px;padding:8px 12px;cursor:pointer;font-size:12.5px}
+.ev .row:hover{background:var(--bg-hover)}
+.ev .ico{width:18px;height:18px;border-radius:5px;display:grid;place-items:center;font:700 11px var(--sans);color:#fff;flex:0 0 auto}
+.ok .ico{background:var(--green)}.bad .ico{background:var(--red)}.kill .ico{background:var(--text-dim)}
+.ev .cmd{font-family:var(--mono);color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
+.ev .meta{font:11.5px var(--mono);color:var(--text-dim);white-space:nowrap}
+.ev .code{font:600 11.5px var(--mono)}.ok .code{color:var(--green)}.bad .code{color:var(--red)}.kill .code{color:var(--text-dim)}
+.ev .woke{font-size:11px;color:var(--amber);border:1px solid color-mix(in srgb,var(--amber) 35%,transparent);border-radius:999px;padding:0 7px}
+.ev pre{display:none;margin:0;border-top:1px solid var(--border);background:var(--bg-code);padding:10px 12px;font:12px/1.5 var(--mono);color:var(--text-soft);max-height:180px;overflow:auto;white-space:pre-wrap;user-select:text}
+.ev.open pre{display:block}
+.chev{color:var(--text-dim);transition:transform .15s}.ev.open .chev{transform:rotate(90deg)}
+/* composer */
+.composer{border-top:1px solid var(--border);padding:12px 0 14px;position:relative}
+.cwrap{max-width:var(--col);margin:0 auto;padding:0 24px;position:relative}
+.box{border:1px solid var(--border-strong);border-radius:12px;padding:10px 12px 8px;background:var(--bg-elevated)}
+.box .ph{color:var(--text-dim);min-height:22px}
+.bar{display:flex;align-items:center;gap:8px;margin-top:8px}
+.chip{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;border:1px solid var(--border);font:600 11.5px var(--sans);color:var(--text-soft);cursor:pointer;background:transparent}
+.chip:hover,.chip.on{background:var(--bg-hover);color:var(--text)}
+.send{margin-left:auto;width:28px;height:28px;border-radius:8px;background:var(--accent);color:#fff;display:grid;place-items:center;font-weight:700}
+/* jobs popover */
+.pop{position:absolute;bottom:calc(100% + 8px);left:24px;width:520px;background:var(--bg-elevated);border:1px solid var(--border-strong);border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.16);overflow:hidden;display:none}
+.pop.show{display:block}
+.pop h4{font:600 11px var(--sans);letter-spacing:.05em;text-transform:uppercase;color:var(--text-dim);padding:10px 14px 6px;display:flex}
+.pop h4 span{margin-left:auto;text-transform:none;letter-spacing:0;font-weight:500}
+.job{border-top:1px solid var(--border)}
+.job .jr{display:flex;align-items:center;gap:9px;padding:8px 14px;font-size:12.5px;cursor:pointer}
+.job .jr:hover{background:var(--bg-hover)}
+.job .c{font-family:var(--mono);flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.job .t{font:11.5px var(--mono);color:var(--text-dim)}
+.stop{height:22px;padding:0 8px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--red);font:600 11px var(--sans);cursor:pointer}
+.stop:hover{background:color-mix(in srgb,var(--red) 10%,transparent)}
+.tail{background:var(--bg-code);font:11.5px/1.5 var(--mono);color:var(--text-soft);padding:8px 14px;white-space:pre-wrap;max-height:110px;overflow:auto;display:none;user-select:text}
+.job.open .tail{display:block}
+.dot{width:7px;height:7px;border-radius:50%;flex:0 0 auto}
+.dot.run{background:var(--green);animation:p 1.4s infinite}.dot.ok{background:var(--text-dim)}.dot.bad{background:var(--red)}
+.note{position:fixed;right:14px;top:50px;font:11.5px var(--sans);color:var(--text-dim);max-width:250px;background:var(--bg-chrome);border:1px solid var(--border);border-radius:8px;padding:8px 10px}
+</style>
+</head>
+<body>
+<div class="tabbar">
+  <div class="tab active"><div class="badge"></div>blocks · dev server<span class="jobn"><span class="pulse"></span>1</span></div>
+  <div class="tab"><div class="badge"></div>refactor tests<span class="wake" title="woken by a background job"><i></i>job ended</span></div>
+  <div class="tab"><div class="badge"></div>notes</div>
+</div>
+<div class="header"><span class="title">blocks · dev server</span><span class="root">~/…/blocks</span><span class="sp"></span>
+  <button class="btn" onclick="document.documentElement.dataset.theme=document.documentElement.dataset.theme==='dark'?'':'dark'">◐ theme</button></div>
+
+<div class="main"><div class="col">
+  <div class="user">start the dev server and run the full test suite, tell me if anything breaks</div>
+  <div class="asst">Starting both in the background. I'll pick up the results when they finish.</div>
+  <div class="pill"><b>js</b> started 2 jobs</div>
+  <div class="jobchip" onclick="openPop(1)"><span class="pulse"></span><span class="id">#1</span>npm run dev<span class="id">· running</span></div>
+  <div class="jobchip" onclick="openPop(2)"><span class="pulse"></span><span class="id">#2</span>go test ./...<span class="id">· running</span></div>
+  <div class="asst">While those run: the config loader reads <code>settings.json</code> twice on startup. Want me to fix that?</div>
+
+  <div class="label">4 min later · the turn started on its own</div>
+  <div class="ev bad open" onclick="this.classList.toggle('open')">
+    <div class="row"><span class="chev">›</span><span class="ico">!</span><span class="cmd">go test ./...</span>
+      <span class="code">exit 1</span><span class="meta">#2 · 3m 52s</span><span class="woke">woke the agent</span></div>
+<pre>--- FAIL: TestSettingsReload (0.02s)
+    settings_test.go:88: got theme "", want "dark"
+FAIL	github.com/helios-live/blocks/core/internal/server	1.913s
+ok  	github.com/helios-live/blocks/core/internal/tools	4.210s
+FAIL</pre>
+  </div>
+  <div class="asst">The suite failed in one place: <code>TestSettingsReload</code> expects the theme to survive a reload. That's the double read I mentioned: the second read overwrites it. Fixing it now.</div>
+  <div class="pill"><b>js</b> edit settings.go · rerun 1 test ✓</div>
+
+  <div class="label">other states</div>
+  <div class="ev ok" onclick="this.classList.toggle('open')">
+    <div class="row"><span class="chev">›</span><span class="ico">✓</span><span class="cmd">npm run build</span><span class="code">exit 0</span><span class="meta">#3 · 41s</span></div>
+<pre>vite v5.4.2 building for production...
+✓ 812 modules transformed.
+dist/index.html  0.46 kB
+✓ built in 40.71s</pre>
+  </div>
+  <div class="ev kill" onclick="this.classList.toggle('open')">
+    <div class="row"><span class="chev">›</span><span class="ico">■</span><span class="cmd">tail -f logs/app.log</span><span class="code">stopped</span><span class="meta">#4 · 12m · by you</span></div>
+<pre>[12:01:44] GET /health 200
+[12:01:59] GET /health 200</pre>
+  </div>
+</div></div>
+
+<div class="composer"><div class="cwrap">
+  <div class="pop show" id="pop">
+    <h4>Background jobs <span>this session</span></h4>
+    <div class="job open" data-id="1"><div class="jr" onclick="this.parentNode.classList.toggle('open')"><span class="dot run"></span><span class="c">npm run dev</span><span class="t">#1 · 6m 10s</span><button class="stop" onclick="event.stopPropagation();stop(this)">Stop</button></div>
+<div class="tail">  VITE v5.4.2  ready in 312 ms
+  ➜  Local:   http://localhost:5173/
+[hmr] update /src/app.js
+[hmr] update /src/style.css</div></div>
+    <div class="job" data-id="2"><div class="jr" onclick="this.parentNode.classList.toggle('open')"><span class="dot bad"></span><span class="c">go test ./...</span><span class="t">#2 · exit 1 · 3m 52s</span></div>
+<div class="tail">--- FAIL: TestSettingsReload (0.02s)
+FAIL</div></div>
+    <div class="job" data-id="3"><div class="jr" onclick="this.parentNode.classList.toggle('open')"><span class="dot ok"></span><span class="c">npm run build</span><span class="t">#3 · exit 0 · 41s</span></div>
+<div class="tail">✓ built in 40.71s</div></div>
+  </div>
+  <div class="box"><div class="ph">Message blocks…</div>
+    <div class="bar"><span class="chip">LLM Judge</span><span class="chip on" id="jc" onclick="document.getElementById('pop').classList.toggle('show');this.classList.toggle('on')"><span class="pulse"></span>1 job running</span><span class="send">↑</span></div>
+  </div>
+</div></div>
+
+<div class="note"><b>Mockup.</b> Click the job chips, the "1 job running" button, the job rows and the event cards. ◐ switches the theme.</div>
+<script>
+function openPop(id){const p=document.getElementById('pop');p.classList.add('show');document.getElementById('jc').classList.add('on');
+ p.querySelectorAll('.job').forEach(j=>j.classList.toggle('open',j.dataset.id==id));}
+function stop(b){const j=b.closest('.job');j.querySelector('.dot').className='dot ok';j.querySelector('.t').textContent='#1 · stopped · 6m 12s';b.remove();
+ document.getElementById('jc').innerHTML='0 jobs running';}
+</script>
+</body>
+</html>

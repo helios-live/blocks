@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/alex/blocks/core/internal/orchestrator"
+	"github.com/helios-live/blocks/core/internal/orchestrator"
 )
 
 // TestSubagentToolDrivesBridge checks that a model turn calling the `subagent`

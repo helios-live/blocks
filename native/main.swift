@@ -198,6 +198,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     // MARK: - WKUIDelegate
 
+    // Backs target="_blank" links and window.open() (markdown links, status
+    // card buttons, previews). WKWebView drops these unless we answer; open
+    // web and mail links in the default browser instead of a new web view.
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = navigationAction.request.url,
+           let scheme = url.scheme?.lowercased(),
+           ["http", "https", "mailto"].contains(scheme) {
+            NSWorkspace.shared.open(url)
+        }
+        return nil
+    }
+
     // Backs <input type="file"> (the composer's attach-image button); without
     // this WKWebView silently ignores the click.
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,

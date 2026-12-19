@@ -19,14 +19,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/alex/blocks/core/internal/agent"
-	"github.com/alex/blocks/core/internal/claudecode"
-	"github.com/alex/blocks/core/internal/governor"
-	"github.com/alex/blocks/core/internal/orchestrator"
-	"github.com/alex/blocks/core/internal/provider"
-	"github.com/alex/blocks/core/internal/session"
-	"github.com/alex/blocks/core/internal/tools"
-	"github.com/alex/blocks/core/internal/web"
+	"github.com/helios-live/blocks/core/internal/agent"
+	"github.com/helios-live/blocks/core/internal/claudecode"
+	"github.com/helios-live/blocks/core/internal/governor"
+	"github.com/helios-live/blocks/core/internal/orchestrator"
+	"github.com/helios-live/blocks/core/internal/provider"
+	"github.com/helios-live/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/tools"
+	"github.com/helios-live/blocks/core/internal/web"
 )
 
 type Config struct {
@@ -38,21 +38,56 @@ type Config struct {
 	Root       string
 	Strict     bool
 	Nitro      bool
-	Mode       string
 
-	// Provider picks the model backend: providerOpenRouter or providerClaude
-	// (Claude Code on the user's subscription). Claude has its own models and
-	// a long-lived token from `claude setup-token`.
+	// Provider picks the model backend: providerOpenRouter, providerLocal
+	// (any OpenAI-compatible endpoint, e.g. Ollama on this machine) or
+	// providerClaude (Claude Code on the user's subscription). Claude has its
+	// own models and a long-lived token from `claude setup-token`; the local
+	// provider has its own base URL, models and optional reasoning switch.
 	Provider         string
 	ClaudeToken      string
 	ClaudeChatModel  string
 	ClaudeJudgeModel string
+	LocalBaseURL     string
+	LocalChatModel   string
+	LocalJudgeModel  string
+	// LocalReason is the switch stamped into the local model's system message
+	// (default "/no_think"). LocalReasonSet distinguishes "not configured",
+	// which keeps the default, from "explicitly cleared" (reasoning left on).
+	LocalReason    string
+	LocalReasonSet bool
 }
 
 const (
 	providerOpenRouter = "openrouter"
 	providerClaude     = "claude"
+	providerLocal      = "local"
+	// providerLoc is Claude Code (same token and models as providerClaude)
+	// in loc's tool mode: one persistent JS tool, loc's small prompt, and
+	// finish() to end a task in one model turn. Its judge is a decision
+	// model (OpenRouter Decisions API) when an OpenRouter key is set.
+	providerLoc = "loc"
 )
+
+// Defaults for the local provider, matching the local-ai setup in
+// ~/Projects/local-ai (Ollama serving Qwen3-30B-A3B on 127.0.0.1:11434).
+const (
+	defaultLocalBaseURL = "http://127.0.0.1:11434/v1"
+	defaultLocalModel   = "qwen3:30b-a3b"
+	// defaultLocalReason is Qwen3's own switch for suppressing the thinking
+	// block. Tool loops are unusable without it: a single trivial prompt costs
+	// over a thousand reasoning tokens, and Ollama's think:false flag only
+	// stops it parsing the block out (the tokens stay in the visible content).
+	defaultLocalReason = "/no_think"
+	// localAPIKey is a placeholder: OpenAI-compatible servers usually ignore
+	// the key, but the client always sends the Authorization header.
+	localAPIKey = "local"
+)
+
+// validProvider reports whether a provider id is one we know about.
+func validProvider(p string) bool {
+	return p == providerOpenRouter || p == providerClaude || p == providerLocal || p == providerLoc
+}
 
 // OpenRouter routing variants. Nitro sorts providers by throughput; the base
 // (normal) id lets OpenRouter pick by its default price/quality balance.
@@ -106,6 +141,9 @@ type sessionState struct {
 	// subTool is the orchestrator's subagent tool. The HTTP spawn path goes
 	// through it too, so both entry points actually run the work.
 	subTool *tools.SubagentTool
+	// ljobs are the js tool's background jobs this session started, oldest
+	// first (the jobs button and the job chips in the UI).
+	ljobs []tools.LocJob
 }
 
 type Server struct {
@@ -168,13 +206,10 @@ func New(cfg Config) *Server {
 	if !cfg.Nitro {
 		s.cfg.Nitro = s.store.Nitro
 	}
-	if cfg.Mode == "" {
-		s.cfg.Mode = s.store.Mode
-	}
 	if cfg.Provider == "" {
 		s.cfg.Provider = s.store.Provider
 	}
-	if s.cfg.Provider != providerClaude {
+	if !validProvider(s.cfg.Provider) {
 		s.cfg.Provider = providerOpenRouter
 	}
 	if cfg.ClaudeToken == "" {
@@ -188,8 +223,32 @@ func New(cfg Config) *Server {
 	if s.cfg.ClaudeJudgeModel == "" {
 		s.cfg.ClaudeJudgeModel = claudecode.DefaultJudgeModel
 	}
-	if !governor.ValidMode(s.cfg.Mode) {
-		s.cfg.Mode = string(governor.ModeDefault)
+	// The local provider keeps its own endpoint and models so switching back
+	// and forth never loses the remote setup.
+	s.cfg.LocalBaseURL = cfg.LocalBaseURL
+	if s.cfg.LocalBaseURL == "" {
+		s.cfg.LocalBaseURL = s.store.LocalBaseURL
+	}
+	if s.cfg.LocalBaseURL == "" {
+		s.cfg.LocalBaseURL = defaultLocalBaseURL
+	}
+	s.cfg.LocalChatModel = s.store.LocalChatModel
+	if s.cfg.LocalChatModel == "" {
+		s.cfg.LocalChatModel = defaultLocalModel
+	}
+	s.cfg.LocalJudgeModel = s.store.LocalJudgeModel
+	if s.cfg.LocalJudgeModel == "" {
+		s.cfg.LocalJudgeModel = s.cfg.LocalChatModel
+	}
+	// The reasoning switch is deliberately not defaulted from the environment:
+	// an empty value is a valid choice (leave the model's reasoning on), so
+	// only an explicit setting can clear it.
+	s.cfg.LocalReason, s.cfg.LocalReasonSet = defaultLocalReason, true
+	if cfg.LocalReasonSet {
+		s.cfg.LocalReason, s.cfg.LocalReasonSet = cfg.LocalReason, true
+	}
+	if s.store.LocalReason != nil {
+		s.cfg.LocalReason, s.cfg.LocalReasonSet = *s.store.LocalReason, true
 	}
 	s.cfg.BaseURL = cfg.BaseURL
 	if s.cfg.ChatModel == "" {
@@ -228,12 +287,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/close", s.auth(s.handleClose))
 	s.mux.HandleFunc("/message", s.auth(s.handleMessage))
 	s.mux.HandleFunc("/status", s.auth(s.handleStatus))
+	s.mux.HandleFunc("/context", s.auth(s.handleContext))
 	s.mux.HandleFunc("/subagents", s.auth(s.handleSubagents))
 	s.mux.HandleFunc("/queue", s.auth(s.handleQueue))
+	s.mux.HandleFunc("/jobs/stop", s.auth(s.handleJobStop))
+	s.mux.HandleFunc("/jobs/output", s.auth(s.handleJobOutput))
 	s.mux.HandleFunc("/events", s.auth(s.handleEvents))
 	s.mux.HandleFunc("/permission", s.auth(s.handlePermission))
+	s.mux.HandleFunc("/answer", s.auth(s.handleAnswer))
 	s.mux.HandleFunc("/cancel", s.auth(s.handleCancel))
 	s.mux.HandleFunc("/config", s.auth(s.handleConfig))
+	s.mux.HandleFunc("/mode", s.auth(s.handleMode))
 	s.mux.HandleFunc("/models", s.auth(s.handleModels))
 	s.mux.HandleFunc("/completion", s.auth(s.handleCompletion))
 	s.mux.HandleFunc("/file", s.auth(s.handleFile))
@@ -270,23 +334,161 @@ func (s *Server) baseURL() string {
 	return "http://" + s.addr
 }
 
+// llmFromConfig snapshots the current global config as a session LLM value.
+// This is the template every new session captures, so a new tab starts on the
+// latest manually set model. Callers hold s.mu.
+func (s *Server) llmFromConfig() session.LLM {
+	llm := session.LLM{
+		Provider:         s.cfg.Provider,
+		ChatModel:        s.cfg.ChatModel,
+		JudgeModel:       s.cfg.JudgeModel,
+		Nitro:            s.cfg.Nitro,
+		ClaudeChatModel:  s.cfg.ClaudeChatModel,
+		ClaudeJudgeModel: s.cfg.ClaudeJudgeModel,
+		LocalBaseURL:     s.cfg.LocalBaseURL,
+		LocalChatModel:   s.cfg.LocalChatModel,
+		LocalJudgeModel:  s.cfg.LocalJudgeModel,
+	}
+	if s.cfg.LocalReasonSet {
+		r := s.cfg.LocalReason
+		llm.LocalReason = &r
+	}
+	return llm
+}
+
+// llmFor is the model wiring in effect for a session: its own pinned choice if
+// it has one, otherwise the current global config (a session created before
+// LLM choices were per-session). Callers hold s.mu.
+func (s *Server) llmFor(sess *session.Session) session.LLM {
+	if llm := sess.CurrentLLM(); llm != nil {
+		return *llm
+	}
+	return s.llmFromConfig()
+}
+
+// localReasonOf dereferences the optional local reasoning switch.
+func localReasonOf(llm session.LLM) string {
+	if llm.LocalReason == nil {
+		return ""
+	}
+	return *llm.LocalReason
+}
+
 // backend is the model wiring for the current config: the provider client,
-// the Claude Code runner (nil on OpenRouter), the chat model, and the judge.
-// Callers hold s.mu.
-func (s *Server) backend(root string) (*provider.Client, *claudecode.Runner, string, *governor.Governor) {
+// the Claude Code runner (nil unless Claude is selected), the chat model, and
+// the judge. The governor carries the session's own permission mode. Callers
+// hold s.mu.
+func (s *Server) backend(sess *session.Session) (*provider.Client, *claudecode.Runner, string, *governor.Governor) {
+	llm := s.llmFor(sess)
+	if llm.Provider == providerLocal {
+		// A local endpoint has no API key; the client sends the placeholder
+		// because OpenAI-compatible servers expect the header to be present.
+		client := provider.NewClient(llm.LocalBaseURL, localAPIKey)
+		client.Reason = localReasonOf(llm)
+		gov := &governor.Governor{
+			Root:   sess.Root,
+			Strict: s.cfg.Strict,
+			Mode:   sessionMode(sess),
+			Judge:  &governor.LLMJudge{Client: client, Model: llm.LocalJudgeModel},
+		}
+		return client, nil, llm.LocalChatModel, gov
+	}
 	client := provider.NewClient(s.cfg.BaseURL, s.cfg.APIKey)
 	gov := &governor.Governor{
-		Root:   root,
+		Root:   sess.Root,
 		Strict: s.cfg.Strict,
-		Mode:   governor.Mode(s.cfg.Mode),
-		Judge:  &governor.LLMJudge{Client: client, Model: s.cfg.JudgeModel},
+		Mode:   sessionMode(sess),
+		Judge:  &governor.LLMJudge{Client: client, Model: llm.JudgeModel},
 	}
-	if s.cfg.Provider != providerClaude {
-		return client, nil, chatModel(s.cfg.ChatModel, s.cfg.Nitro), gov
+	if llm.Provider != providerClaude && llm.Provider != providerLoc {
+		return client, nil, chatModel(llm.ChatModel, llm.Nitro), gov
 	}
-	cc := &claudecode.Runner{Token: s.cfg.ClaudeToken}
-	gov.Judge = &governor.LLMJudge{Client: cc, Model: s.cfg.ClaudeJudgeModel}
-	return client, cc, s.cfg.ClaudeChatModel, gov
+	cc := &claudecode.Runner{Token: s.cfg.ClaudeToken, Loc: llm.Provider == providerLoc}
+	gov.Judge = &governor.LLMJudge{Client: cc, Model: llm.ClaudeJudgeModel}
+	if cc.Loc && s.cfg.APIKey != "" {
+		gov.Judge = &governor.DecisionJudge{Key: s.cfg.APIKey}
+	}
+	return client, cc, llm.ClaudeChatModel, gov
+}
+
+// defaultModeLocked is the permission mode new sessions start in: the user's
+// saved choice, else governor.ModeDefault. Callers hold s.mu.
+func (s *Server) defaultModeLocked() governor.Mode {
+	if governor.ValidMode(s.store.DefaultMode) {
+		return governor.Mode(s.store.DefaultMode)
+	}
+	return governor.ModeDefault
+}
+
+// sessionMode is the session's permission mode, falling back to the default
+// for sessions that never chose one (or carry an unknown value).
+func sessionMode(sess *session.Session) governor.Mode {
+	m := sess.CurrentMode()
+	if !governor.ValidMode(m) {
+		return governor.ModeDefault
+	}
+	return governor.Mode(m)
+}
+
+// rebind pushes the current config and the session's mode into one live
+// session's agent and subagent runner. Callers hold s.mu.
+func (s *Server) rebind(st *sessionState) {
+	client, cc, model, gov := s.backend(st.sess)
+	st.agent.Configure(client, model, gov)
+	st.agent.SetClaude(cc)
+	st.runner.setBackend(client, cc, model, gov)
+}
+
+// reloadInstructions re-reads the user's global instruction file and hands it
+// to every live session. Called from applyConfig so editing the file takes
+// effect on the next turn, without restarting the app.
+func (s *Server) reloadInstructions() {
+	instr := agent.LoadInstructions()
+	for _, st := range s.sessions {
+		st.agent.Instructions = instr
+		st.runner.setInstructions(instr)
+	}
+}
+
+// handleMode reads (GET ?session_id=) or sets (POST {session_id, mode}) one
+// session's permission mode. The change applies from the next tool call and
+// only to that session; other tabs keep their own modes.
+func (s *Server) handleMode(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		st, _ := s.getState(r.URL.Query().Get("session_id"))
+		if st == nil {
+			http.Error(w, "session not found", http.StatusNotFound)
+			return
+		}
+		writeJSON(w, map[string]any{"mode": string(sessionMode(st.sess))})
+		return
+	}
+	var body struct {
+		SessionID string `json:"session_id"`
+		Mode      string `json:"mode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if !governor.ValidMode(body.Mode) {
+		http.Error(w, "unknown mode", http.StatusBadRequest)
+		return
+	}
+	st, _ := s.getState(body.SessionID)
+	if st == nil || (body.SessionID != "" && st.sess.ID != body.SessionID) {
+		http.Error(w, "session not found", http.StatusNotFound)
+		return
+	}
+	st.sess.SetMode(body.Mode)
+	s.mu.Lock()
+	s.rebind(st)
+	s.mu.Unlock()
+	if err := st.sess.Save(sessionDir()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "mode": body.Mode})
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
@@ -323,56 +525,84 @@ func (s *Server) getState(id string) (*sessionState, string) {
 // stays in this process's memory only; it is never written to disk or logged.
 func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
+		sessionID := r.URL.Query().Get("session_id")
 		s.mu.Lock()
-		defer s.mu.Unlock()
-		writeJSON(w, map[string]any{
+		// The model fields describe the session being asked about (its own
+		// pinned choice, else the global template); credentials and theme are
+		// always process-wide.
+		llm := s.llmFromConfig()
+		if sessionID != "" {
+			if st := s.sessions[sessionID]; st != nil {
+				llm = s.llmFor(st.sess)
+			}
+		}
+		resp := map[string]any{
 			"api_key":            s.cfg.APIKey,
-			"chat_model":         s.cfg.ChatModel,
-			"judge_model":        s.cfg.JudgeModel,
 			"theme":              s.cfg.Theme,
 			"strict":             s.cfg.Strict,
-			"nitro":              s.cfg.Nitro,
-			"mode":               s.cfg.Mode,
-			"provider":           s.cfg.Provider,
+			"default_mode":       string(s.defaultModeLocked()),
 			"claude_token":       s.cfg.ClaudeToken,
-			"claude_chat_model":  s.cfg.ClaudeChatModel,
-			"claude_judge_model": s.cfg.ClaudeJudgeModel,
-		})
+			"provider":           llm.Provider,
+			"chat_model":         llm.ChatModel,
+			"judge_model":        llm.JudgeModel,
+			"nitro":              llm.Nitro,
+			"claude_chat_model":  llm.ClaudeChatModel,
+			"claude_judge_model": llm.ClaudeJudgeModel,
+			"local_base_url":     llm.LocalBaseURL,
+			"local_chat_model":   llm.LocalChatModel,
+			"local_judge_model":  llm.LocalJudgeModel,
+			"local_reason":       localReasonOf(llm),
+		}
+		// Where the global instructions came from, so Settings can show which
+		// file is in force. Empty when neither candidate exists.
+		if instr := agent.LoadInstructions(); instr != nil {
+			resp["instructions_path"] = instr.Path
+		}
+		s.mu.Unlock()
+		writeJSON(w, resp)
 		return
 	}
 	var body struct {
+		SessionID string `json:"session_id"`
+
 		APIKey     *string `json:"api_key"`
-		ChatModel  string  `json:"chat_model"`
-		JudgeModel string  `json:"judge_model"`
+		ChatModel  *string `json:"chat_model"`
+		JudgeModel *string `json:"judge_model"`
 		Theme      string  `json:"theme"`
 		Strict     *bool   `json:"strict"`
 		Nitro      *bool   `json:"nitro"`
-		Mode       string  `json:"mode"`
+		// DefaultMode is the permission mode new sessions start in.
+		DefaultMode *string `json:"default_mode"`
 
 		Provider         string  `json:"provider"`
 		ClaudeToken      *string `json:"claude_token"`
-		ClaudeChatModel  string  `json:"claude_chat_model"`
-		ClaudeJudgeModel string  `json:"claude_judge_model"`
+		ClaudeChatModel  *string `json:"claude_chat_model"`
+		ClaudeJudgeModel *string `json:"claude_judge_model"`
+
+		LocalBaseURL    *string `json:"local_base_url"`
+		LocalChatModel  *string `json:"local_chat_model"`
+		LocalJudgeModel *string `json:"local_judge_model"`
+		LocalReason     *string `json:"local_reason"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	// hasLLM reports whether the request carries any model/provider intent, so
+	// a theme-only update never disturbs a session's or the global models.
+	hasLLM := body.Provider != "" || body.ChatModel != nil || body.JudgeModel != nil ||
+		body.Nitro != nil || body.ClaudeChatModel != nil || body.ClaudeJudgeModel != nil ||
+		body.LocalBaseURL != nil || body.LocalChatModel != nil || body.LocalJudgeModel != nil ||
+		body.LocalReason != nil
+
 	s.mu.Lock()
+	// Credentials, theme and the strict flag are process-wide, not per session:
+	// they describe this installation rather than one conversation.
 	// APIKey may be cleared by sending an explicit empty string; omitting it
 	// leaves the stored key untouched (e.g. the Nitro toggle).
 	if body.APIKey != nil {
 		s.cfg.APIKey = *body.APIKey
 		s.store.APIKey = *body.APIKey
-	}
-	// Models must be non-empty; ignore if empty to preserve existing value.
-	if body.ChatModel != "" {
-		s.cfg.ChatModel = body.ChatModel
-		s.store.ChatModel = body.ChatModel
-	}
-	if body.JudgeModel != "" {
-		s.cfg.JudgeModel = body.JudgeModel
-		s.store.JudgeModel = body.JudgeModel
 	}
 	if body.Theme != "" {
 		s.cfg.Theme = body.Theme
@@ -382,35 +612,88 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 		s.cfg.Strict = *body.Strict
 		s.store.Strict = *body.Strict
 	}
-	if body.Nitro != nil {
-		s.cfg.Nitro = *body.Nitro
-		s.store.Nitro = *body.Nitro
-	}
-	if governor.ValidMode(body.Mode) {
-		s.cfg.Mode = body.Mode
-		s.store.Mode = body.Mode
-	}
-	if body.Provider == providerOpenRouter || body.Provider == providerClaude {
-		s.cfg.Provider = body.Provider
-		s.store.Provider = body.Provider
+	if body.DefaultMode != nil {
+		if !governor.ValidMode(*body.DefaultMode) {
+			s.mu.Unlock()
+			http.Error(w, "unknown mode", http.StatusBadRequest)
+			return
+		}
+		s.store.DefaultMode = *body.DefaultMode
 	}
 	if body.ClaudeToken != nil {
 		s.cfg.ClaudeToken = strings.TrimSpace(*body.ClaudeToken)
 		s.store.ClaudeToken = s.cfg.ClaudeToken
 	}
-	if body.ClaudeChatModel != "" {
-		s.cfg.ClaudeChatModel = body.ClaudeChatModel
-		s.store.ClaudeChatModel = body.ClaudeChatModel
-	}
-	if body.ClaudeJudgeModel != "" {
-		s.cfg.ClaudeJudgeModel = body.ClaudeJudgeModel
-		s.store.ClaudeJudgeModel = body.ClaudeJudgeModel
+
+	// changed is the session whose own LLM choice was updated, so it can be
+	// persisted after the lock is released (Save takes the session's own lock).
+	var changed *session.Session
+	if hasLLM {
+		// Merge the update onto the target's current choice, so a partial
+		// update (e.g. the Nitro toggle) keeps everything else. Without a
+		// session_id the target is the global template itself.
+		target := (*session.Session)(nil)
+		if body.SessionID != "" {
+			if st := s.sessions[body.SessionID]; st != nil {
+				target = st.sess
+			}
+		}
+		llm := s.llmFromConfig()
+		if target != nil {
+			llm = s.llmFor(target)
+		}
+		if validProvider(body.Provider) {
+			llm.Provider = body.Provider
+		}
+		// Models must be non-empty; an empty value keeps what is already set.
+		if body.ChatModel != nil && *body.ChatModel != "" {
+			llm.ChatModel = *body.ChatModel
+		}
+		if body.JudgeModel != nil && *body.JudgeModel != "" {
+			llm.JudgeModel = *body.JudgeModel
+		}
+		if body.Nitro != nil {
+			llm.Nitro = *body.Nitro
+		}
+		if body.ClaudeChatModel != nil && *body.ClaudeChatModel != "" {
+			llm.ClaudeChatModel = *body.ClaudeChatModel
+		}
+		if body.ClaudeJudgeModel != nil && *body.ClaudeJudgeModel != "" {
+			llm.ClaudeJudgeModel = *body.ClaudeJudgeModel
+		}
+		if body.LocalBaseURL != nil && *body.LocalBaseURL != "" {
+			llm.LocalBaseURL = *body.LocalBaseURL
+		}
+		if body.LocalChatModel != nil && *body.LocalChatModel != "" {
+			llm.LocalChatModel = *body.LocalChatModel
+		}
+		if body.LocalJudgeModel != nil && *body.LocalJudgeModel != "" {
+			llm.LocalJudgeModel = *body.LocalJudgeModel
+		}
+		// LocalReason may be cleared on purpose (reasoning left on), so only an
+		// omitted field preserves the current value.
+		if body.LocalReason != nil {
+			reason := strings.TrimSpace(*body.LocalReason)
+			llm.LocalReason = &reason
+		}
+		if target != nil {
+			target.SetLLM(&llm)
+			changed = target
+		}
+		// The chosen wiring also becomes the global template so a new session
+		// starts on the latest model the user set. Sessions already open keep
+		// their own pinned copy.
+		s.applyLLMToConfig(llm)
 	}
 	err := saveSettings(s.store)
 	s.mu.Unlock()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
+	}
+	// Persist the changed session's own copy so the choice survives a restart.
+	if changed != nil {
+		changed.Save(sessionDir())
 	}
 	// Rebind live sessions so a model change takes effect immediately, without
 	// closing and reopening the tab. applyConfig takes s.mu itself, so the lock
@@ -419,16 +702,44 @@ func (s *Server) handleConfig(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"ok": true})
 }
 
+// applyLLMToConfig writes a merged LLM selection into the server's global
+// config and the persisted settings (the template new sessions copy). Callers
+// hold s.mu.
+func (s *Server) applyLLMToConfig(llm session.LLM) {
+	s.cfg.Provider = llm.Provider
+	s.cfg.ChatModel = llm.ChatModel
+	s.cfg.JudgeModel = llm.JudgeModel
+	s.cfg.Nitro = llm.Nitro
+	s.cfg.ClaudeChatModel = llm.ClaudeChatModel
+	s.cfg.ClaudeJudgeModel = llm.ClaudeJudgeModel
+	s.cfg.LocalBaseURL = llm.LocalBaseURL
+	s.cfg.LocalChatModel = llm.LocalChatModel
+	s.cfg.LocalJudgeModel = llm.LocalJudgeModel
+	if llm.LocalReason != nil {
+		s.cfg.LocalReason, s.cfg.LocalReasonSet = *llm.LocalReason, true
+	}
+	s.store.Provider = llm.Provider
+	s.store.ChatModel = llm.ChatModel
+	s.store.JudgeModel = llm.JudgeModel
+	s.store.Nitro = llm.Nitro
+	s.store.ClaudeChatModel = llm.ClaudeChatModel
+	s.store.ClaudeJudgeModel = llm.ClaudeJudgeModel
+	s.store.LocalBaseURL = llm.LocalBaseURL
+	s.store.LocalChatModel = llm.LocalChatModel
+	s.store.LocalJudgeModel = llm.LocalJudgeModel
+	s.store.LocalReason = llm.LocalReason
+}
+
 // applyConfig pushes the current config into every live session's agent and
 // judge. Callers must not hold s.mu.
 func (s *Server) applyConfig() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	// Picking up an edited instruction file costs one stat per candidate, so it
+	// rides along with the model rebind the settings UI already triggers.
+	s.reloadInstructions()
 	for _, st := range s.sessions {
-		client, cc, model, gov := s.backend(st.agent.Root())
-		st.agent.Configure(client, model, gov)
-		st.agent.SetClaude(cc)
-		st.runner.setBackend(client, cc, model, gov)
+		s.rebind(st)
 	}
 }
 
@@ -437,14 +748,21 @@ func (s *Server) applyConfig() {
 func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	baseURL, apiKey := s.cfg.BaseURL, s.cfg.APIKey
-	claude := s.cfg.Provider == providerClaude
+	localURL := s.cfg.LocalBaseURL
+	prov := s.cfg.Provider
 	s.mu.Unlock()
 	// Settings asks for the provider being picked, which may not be saved yet.
 	if p := r.URL.Query().Get("provider"); p != "" {
-		claude = p == providerClaude
+		prov = p
 	}
-	if claude {
+	if prov == providerClaude || prov == providerLoc {
 		writeJSON(w, map[string]any{"models": claudecode.Models})
+		return
+	}
+	// The local endpoint (Ollama) needs no key and lists only what is pulled,
+	// so it must not share the OpenRouter catalogue cache.
+	if prov == providerLocal {
+		s.localModels(w, r, localURL)
 		return
 	}
 
@@ -480,6 +798,26 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"models": models})
 }
 
+// localModels serves the catalogue of a local OpenAI-compatible endpoint. It is
+// not cached: a local server is fast to query and its list changes whenever the
+// user pulls or removes a model, so a stale answer would be actively wrong.
+func (s *Server) localModels(w http.ResponseWriter, r *http.Request, baseURL string) {
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	models, err := provider.NewClient(baseURL, localAPIKey).ListModels(ctx)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	// Ollama reports the tag as the name; make the picker show something human.
+	for i := range models {
+		if models[i].Name == "" {
+			models[i].Name = models[i].ID
+		}
+	}
+	writeJSON(w, map[string]any{"models": models})
+}
+
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -487,6 +825,9 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Root string `json:"root"`
+		// Mode optionally starts the session in a permission mode the user
+		// picked on the tab before it had a session.
+		Mode string `json:"mode"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -497,6 +838,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		root = s.cfg.Root
 	}
 	sess := session.New(root)
+	// A mode picked on the tab wins; otherwise start in the user's default.
+	if governor.ValidMode(body.Mode) {
+		sess.SetMode(body.Mode)
+	} else {
+		s.mu.Lock()
+		sess.SetMode(string(s.defaultModeLocked()))
+		s.mu.Unlock()
+	}
 	// Group under the project that owns this folder (creating one if needed).
 	proj := s.projects.ensureForRoot(root)
 	sess.ProjectID = proj.ID
@@ -507,7 +856,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 	st.sess.Save(sessionDir())
 	s.trackSession(st.sess.ID, true)
 
-	writeJSON(w, map[string]any{"id": sess.ID, "root": root, "project_id": proj.ID})
+	writeJSON(w, map[string]any{"id": sess.ID, "root": root, "project_id": proj.ID, "mode": string(sessionMode(sess)), "llm": st.sess.CurrentLLM()})
 }
 
 // maxSubagentDepth bounds how deep delegation can nest. The orchestrator is
@@ -537,6 +886,9 @@ type subagentRunner struct {
 	cc     *claudecode.Runner
 	model  string
 	gov    *governor.Governor
+	// instr is the user's global instruction file, inherited from the server so
+	// subagents follow the same rules as the orchestrator.
+	instr *agent.InstructionFile
 	// bg holds the cancel func of every subagent started in the background
 	// via POST /subagents, keyed by subagent id.
 	bg map[string]context.CancelFunc
@@ -547,6 +899,14 @@ func (r *subagentRunner) setBackend(client *provider.Client, cc *claudecode.Runn
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.client, r.cc, r.model, r.gov = client, cc, model, gov
+}
+
+// setInstructions rebinds the global instruction file used by future workers,
+// so a subagent follows the same house rules as the orchestrator.
+func (r *subagentRunner) setInstructions(instr *agent.InstructionFile) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.instr = instr
 }
 
 // RunSubagent runs the delegated task to completion and returns its final text.
@@ -608,7 +968,7 @@ func (r *subagentRunner) Stop(id string) {
 // streamed events reach the chat; when false only board snapshots are sent.
 func (r *subagentRunner) run(ctx context.Context, id, name, task string, forward bool) (string, error) {
 	r.mu.Lock()
-	client, cc, model, gov := r.client, r.cc, r.model, r.gov
+	client, cc, model, gov, instr := r.client, r.cc, r.model, r.gov, r.instr
 	r.mu.Unlock()
 
 	// A dedicated session keeps the subagent's scratch work out of the parent
@@ -626,7 +986,7 @@ func (r *subagentRunner) run(ctx context.Context, id, name, task string, forward
 	sub.MaxDepth = maxSubagentDepth
 	reg.Add(sub)
 
-	childAgent := &agent.Agent{Tools: reg, MaxSteps: 24}
+	childAgent := &agent.Agent{Tools: reg, Instructions: instr}
 	childAgent.Configure(client, model, gov)
 	childAgent.SetClaude(cc)
 	childAgent.Host = r.host
@@ -686,7 +1046,17 @@ func (r *subagentRunner) run(ctx context.Context, id, name, task string, forward
 func (s *Server) register(sess *session.Session) *sessionState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	client, cc, model, gov := s.backend(sess.Root)
+	// Pin the session's own model wiring on first registration, captured from
+	// the current global settings. A brand-new session therefore starts on the
+	// latest model the user set, then keeps its own choice independently of
+	// other sessions. A session loaded from disk already carries its pinned
+	// choice (or none, if it predates LLM settings, in which case it adopts the
+	// current global template once).
+	if sess.CurrentLLM() == nil {
+		llm := s.llmFromConfig()
+		sess.SetLLM(&llm)
+	}
+	client, cc, model, gov := s.backend(sess)
 	reg := tools.NewRegistry()
 	// The todo tool mutates this session's task list, so it is bound per session.
 	reg.Add(tools.NewTodoTool(sess))
@@ -698,10 +1068,13 @@ func (s *Server) register(sess *session.Session) *sessionState {
 	// belong to the session; the job tool reads and stops them.
 	jobs := tools.NewJobs()
 	reg.Add(tools.NewJobTool(jobs))
-	ag := &agent.Agent{Tools: reg, Host: s.mcp, Jobs: jobs}
+	ag := &agent.Agent{Tools: reg, Host: s.mcp, Jobs: jobs, Instructions: agent.LoadInstructions()}
 	ag.Configure(client, model, gov)
 	ag.SetClaude(cc)
 	st := &sessionState{sess: sess, agent: ag, permit: newBroker(), subs: subs}
+	// The js tool's background jobs show in the UI and wake this session
+	// when they end unseen.
+	ag.LocJobs = st.locJobHost
 
 	// The subagent tool needs a runner before it can execute delegated work.
 	// The runner reuses this session's provider, tools and governor, but runs
@@ -713,6 +1086,9 @@ func (s *Server) register(sess *session.Session) *sessionState {
 		host:     s.mcp,
 		todoTool: tools.NewTodoTool(sess),
 		broker:   st.permit,
+		// Same instruction file as the orchestrator, so delegated work follows
+		// the user's house rules too.
+		instr: ag.Instructions,
 	}
 	runner.setBackend(client, cc, model, gov)
 	st.runner = runner
@@ -791,6 +1167,8 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		if sess.ProjectID == "" {
 			sess.ProjectID = s.projects.ensureForRoot(sess.Root).ID
 		}
+		// The session's permission mode (YOLO included) is restored as saved,
+		// so a session reopened after a restart keeps the mode it was left in.
 		st = s.register(sess)
 	}
 	s.trackSession(st.sess.ID, true)
@@ -811,8 +1189,11 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		"root":       sess.Root,
 		"title":      sess.CurrentTitle(),
 		"project_id": sess.ProjectID,
+		"mode":       string(sessionMode(sess)),
+		"llm":        sess.CurrentLLM(),
 		"messages":   sess.Snapshot(),
 		"audit":      sess.AuditSnapshot(),
+		"asks":       sess.AsksSnapshot(),
 		"todos":      sess.TodosSnapshot(),
 		"running":    running,
 		"pending":    pending,
@@ -1081,21 +1462,56 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 	st.running = true
 	st.mu.Unlock()
 
-	sid := st.sess.ID
 	// Auto-title from the first user message (rename overrides it later).
 	if strings.TrimSpace(body.Text) != "" {
 		st.sess.AutoTitle(body.Text)
 	} else {
 		st.sess.AutoTitle("Image")
 	}
+	if err := runTurn(ctx, st, prompt); err != nil {
+		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true})
+}
+
+// wake delivers a message the user didn't type (a background job of the js
+// tool ended) as if they had: folded into the running turn's next round, or,
+// when the session is idle, starting a turn of its own.
+func wake(st *sessionState, text string) {
+	prompt := session.Prompt{Text: text}
+	st.mu.Lock()
+	if st.running {
+		st.queue = append(st.queue, prompt)
+		st.mu.Unlock()
+		return // the "user" event comes when the agent drains it
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	st.cancel = cancel
+	st.running = true
+	st.mu.Unlock()
+	// The UI didn't render this message itself: the "user" event adds the
+	// bubble and marks the tab busy.
+	events.broadcast(agent.Event{Type: "user", SessionID: st.sess.ID, Text: text})
+	if err := runTurn(ctx, st, prompt); err != nil {
+		// No request is waiting on this turn to report its end; tell the UI.
+		events.broadcast(agent.Event{Type: "done", SessionID: st.sess.ID})
+	}
+}
+
+// runTurn runs prompt, then every message queued meanwhile, until the queue
+// is empty; st.running must already be set (with st.cancel for ctx). It
+// returns the error that ended the turn early, if any.
+func runTurn(ctx context.Context, st *sessionState, prompt session.Prompt) error {
+	sid := st.sess.ID
 	emit := func(ev agent.Event) {
 		ev.SessionID = sid
 		st.mu.Lock()
 		switch ev.Type {
-		case "permission_request":
+		case "permission_request", "question":
 			p := ev
 			st.pending = &p
-		case "tool_result", "done", "error":
+		case "tool_result", "done", "error", "answered":
 			st.pending = nil
 		}
 		st.mu.Unlock()
@@ -1128,14 +1544,16 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 			st.permit.cancelAll()
 			st.sess.Touch()
 			st.sess.Save(sessionDir())
-			writeJSON(w, map[string]any{"ok": true})
-			return
+			return nil
 		}
 		next := st.queue[0]
 		st.queue = st.queue[1:]
 		st.mu.Unlock()
 		events.broadcast(agent.Event{Type: "user", SessionID: sid, Text: next.Text, Images: next.Images})
 		err = st.agent.RunPrompt(ctx, st.sess, next, emit)
+	}
+	if err == nil {
+		err = ctx.Err()
 	}
 
 	st.mu.Lock()
@@ -1147,8 +1565,7 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 	st.permit.cancelAll()
 	st.sess.Touch()
 	st.sess.Save(sessionDir())
-
-	writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
+	return err
 }
 
 // handleStatus reports the live state of a session so the UI can reconcile
@@ -1165,13 +1582,14 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	running := st.running
 	pending := st.pending
 	queue := queueTexts(st.queue)
+	jobs := append([]tools.LocJob{}, st.ljobs...)
 	st.mu.Unlock()
 	var p *agent.Event
 	if pending != nil {
 		cp := *pending
 		p = &cp
 	}
-	writeJSON(w, map[string]any{"running": running, "pending": p, "queue": queue})
+	writeJSON(w, map[string]any{"running": running, "pending": p, "queue": queue, "jobs": jobs})
 }
 
 // handleSubagents is the orchestrator board: it lists the session's subagents
@@ -1420,6 +1838,37 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ok := st.permit.resolve(body.ID, agent.PermitResponse{Allow: body.Allow, Remember: body.Remember, Scope: body.Scope})
+	writeJSON(w, map[string]any{"ok": ok})
+}
+
+// handleAnswer delivers the user's replies to an ask_user question set: one
+// answer per question, in order (choices are the option labels picked, text a
+// free-form answer or note). dismissed tells the model the user skipped it all.
+func (s *Server) handleAnswer(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method", http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		ID        string         `json:"id"`
+		SessionID string         `json:"session_id"`
+		Answers   []tools.Answer `json:"answers"`
+		Dismissed bool           `json:"dismissed"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	st, _ := s.getState(body.SessionID)
+	if st == nil {
+		http.Error(w, "no session", http.StatusBadRequest)
+		return
+	}
+	var resp agent.PermitResponse
+	if !body.Dismissed {
+		resp.Answers = body.Answers
+	}
+	ok := st.permit.resolve(body.ID, resp)
 	writeJSON(w, map[string]any{"ok": ok})
 }
 

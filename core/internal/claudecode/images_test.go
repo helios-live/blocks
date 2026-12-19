@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 func TestUserMessageJSON(t *testing.T) {

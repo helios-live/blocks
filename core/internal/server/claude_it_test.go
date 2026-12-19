@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alex/blocks/core/internal/agent"
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/agent"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 // TestClaudeCodeEndToEnd runs a real turn on the Claude subscription: Claude

@@ -15,7 +15,7 @@ const unhtml = (h) => h.replace(/<[^>]*>/g, '')
 
 const samples = [
   'ok  pkg 0.4s',
-  'ok  github.com/alex/blocks/core/internal/tools\t1.065s',
+  'ok  github.com/helios-live/blocks/core/internal/tools\t1.065s',
   '--- FAIL: TestFoo (0.00s)\n    foo_test.go:12: want 3, got 4',
   'go test ./internal/... -run TestFoo -count=1 | grep PASS > out.txt',
   'echo "hi $USER" && ls -la ~/x; cat <in.txt # comment',

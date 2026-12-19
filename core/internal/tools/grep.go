@@ -24,9 +24,9 @@ func (GrepTool) Schema() json.RawMessage {
 			"pattern":{"type":"string","description":"Go/RE2 regular expression."},
 			"path":{"type":"string","description":"File or directory to search (default root)."},
 			"glob":{"type":"string","description":"Optional filename filter, e.g. *.go"},
-			"limit":{"type":"integer","description":"Max matches (default 200)."}
+			"limit":{"type":"integer","description":"Max bytes (default 10000)."}
 		},
-		"required":["pattern"]
+		"required":["pattern", "path", "glob", "limit"]
 	}`)
 }
 
@@ -40,9 +40,23 @@ func (GrepTool) Run(ctx context.Context, root string, args json.RawMessage) Resu
 	if err := decode(args, &a); err != nil {
 		return Result{Output: err.Error(), Error: true}
 	}
-	if a.Limit <= 0 {
-		a.Limit = 200
+
+	if (a.Glob == "") {
+		return Result{Output: "glob must not be empty", Error: true}
 	}
+
+	if (a.Path == "") {
+		return Result{Output: "path must not be empty", Error: true}
+	}
+
+	if (a.Limit == 0) {
+		return Result{Output: "limit must not be empty", Error: true}
+	}
+
+	if a.Limit <= 0 || a.Limit > 20000 {
+		a.Limit = 10000
+	}
+	
 	re, err := regexp.Compile(a.Pattern)
 	if err != nil {
 		return Result{Output: err.Error(), Error: true}
@@ -88,11 +102,12 @@ func (GrepTool) Run(ctx context.Context, root string, args json.RawMessage) Resu
 		for sc.Scan() {
 			line++
 			if re.MatchString(sc.Text()) {
-				fmt.Fprintf(&b, "%s:%d:%s\n", filepath.ToSlash(rel), line, sc.Text())
-				matches++
+				txt := sc.Text()
+				matches += len(txt)
 				if matches >= a.Limit {
 					return filepath.SkipAll
 				}
+				fmt.Fprintf(&b, "%s:%d:%s\n", filepath.ToSlash(rel), line, txt)
 			}
 		}
 		return nil

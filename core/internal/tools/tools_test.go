@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 func tmpRoot(t *testing.T) string {

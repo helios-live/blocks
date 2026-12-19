@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alex/blocks/core/internal/orchestrator"
+	"github.com/helios-live/blocks/core/internal/orchestrator"
 )
 
 // subsResponse is the shape of GET/POST /subagents. The grouped fields are

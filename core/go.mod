@@ -1,4 +1,4 @@
-module github.com/alex/blocks/core
+module github.com/helios-live/blocks/core
 
 go 1.26.5
 

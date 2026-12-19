@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alex/blocks/core/internal/orchestrator"
+	"github.com/helios-live/blocks/core/internal/orchestrator"
 )
 
 // fakeStore is a minimal SubagentStore backed by a real manager, so the tool is

@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/alex/blocks/core/internal/orchestrator"
+	"github.com/helios-live/blocks/core/internal/orchestrator"
 )
 
 // SubagentStore is the slice of the orchestrator Manager this tool needs. It is

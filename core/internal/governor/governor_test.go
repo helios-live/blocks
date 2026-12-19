@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 type fakeJudge struct {
@@ -45,7 +45,7 @@ func TestPolicyDeterministic(t *testing.T) {
 		{"read outside", "read", `{"path":"/etc/passwd"}`, Ask, "policy"},
 		{"glob no path", "glob", `{"pattern":"**/*.go"}`, Allow, "policy"},
 		{"write outside", "write", `{"path":"/etc/x","content":"y"}`, Ask, "policy"},
-		{"delete outside", "delete", `{"path":"/etc/passwd"}`, Deny, "policy"},
+		{"delete outside", "delete", `{"path":"/etc/passwd"}`, Ask, "policy"},
 		{"bash catastrophic", "bash", `{"command":"rm -rf /"}`, Deny, "policy"},
 		{"bash sudo", "bash", `{"command":"sudo ls"}`, Ask, "policy"},
 		{"bash curl", "bash", `{"command":"curl http://x"}`, Ask, "policy"},
@@ -182,6 +182,44 @@ func TestJudgeToldAboutReadOutsideGrant(t *testing.T) {
 	}
 }
 
+// Bash has no path argument; it runs in the root, so the judge must be told
+// it is inside unless the command names an outside absolute or ~ path.
+func TestJudgeInRootForBash(t *testing.T) {
+	root := "/tmp/proj"
+	tests := []struct {
+		cmd  string
+		want bool
+	}{
+		{`cd core 2>/dev/null; wc -l $(git ls-files '*.go') | sort -n | tail -40`, true},
+		{`go test ./... > /dev/null 2>&1`, true},
+		{`make build && ./bin/app`, true},
+	}
+	for _, tt := range tests {
+		rj := &recordingJudge{resp: Decision{Verdict: Allow, Layer: "judge"}}
+		g := &Governor{Root: root, Judge: rj}
+		args, _ := json.Marshal(map[string]string{"command": tt.cmd})
+		d := g.Evaluate(context.Background(), session.New(root), call("bash", string(args)), "")
+		if d.Layer != "judge" {
+			t.Fatalf("%q: expected judge, got %s (%s)", tt.cmd, d.Layer, d.Reason)
+		}
+		if rj.got.InRoot != tt.want {
+			t.Fatalf("%q: in_root=%v, want %v", tt.cmd, rj.got.InRoot, tt.want)
+		}
+	}
+}
+
+func TestBashOutsidePathsEscalate(t *testing.T) {
+	root := "/tmp/proj"
+	g := &Governor{Root: root, Judge: fakeJudge{d: Decision{Verdict: Allow, Layer: "judge"}}}
+	for _, cmd := range []string{`ls ~/secrets | sort`, `wc -l /etc/hosts | sort`} {
+		args, _ := json.Marshal(map[string]string{"command": cmd})
+		d := g.Evaluate(context.Background(), session.New(root), call("bash", string(args)), "")
+		if d.Verdict != Ask || d.Layer != "policy" {
+			t.Fatalf("%q: got %s/%s, want ask/policy", cmd, d.Verdict, d.Layer)
+		}
+	}
+}
+
 func TestInsideRoot(t *testing.T) {
 	g := &Governor{Root: "/tmp/proj"}
 	if !g.InsideRoot(`{"path":"a.txt"}`) {
@@ -201,6 +239,11 @@ func TestModePolicy(t *testing.T) {
 	bypass := &Governor{Root: root, Mode: ModeBypass, Judge: fakeJudge{d: Decision{Verdict: Ask}}}
 	if d := bypass.Evaluate(context.Background(), session.New(root), call("bash", `{"command":"rm -rf /"}`), ""); d.Verdict != Allow || d.Layer != "mode" {
 		t.Fatalf("bypass should allow, got %+v", d)
+	}
+
+	folders := &Governor{Root: root, Mode: ModeFolders, Judge: fakeJudge{d: Decision{Verdict: Ask}}}
+	if d := folders.Evaluate(context.Background(), session.New(root), call("write", outside), ""); d.Verdict != Allow || d.Layer != "mode" {
+		t.Fatalf("folders should allow, got %+v", d)
 	}
 
 	// Plan is read-only.
@@ -235,7 +278,7 @@ func TestModePolicy(t *testing.T) {
 }
 
 func TestValidMode(t *testing.T) {
-	for _, m := range []string{"default", "acceptEdits", "plan", "bypass"} {
+	for _, m := range []string{"default", "acceptEdits", "plan", "folders", "bypass"} {
 		if !ValidMode(m) {
 			t.Fatalf("ValidMode(%q) = false", m)
 		}

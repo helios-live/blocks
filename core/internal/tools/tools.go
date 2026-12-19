@@ -39,7 +39,7 @@ type Registry struct {
 func NewRegistry() *Registry {
 	r := &Registry{tools: map[string]Tool{}}
 	for _, t := range []Tool{
-		ReadTool{}, GlobTool{}, GrepTool{}, WriteTool{}, EditTool{}, DeleteTool{}, BashTool{},
+		ReadTool{}, GlobTool{}, GrepTool{}, WriteTool{}, EditTool{}, DeleteTool{}, BashTool{}, AskTool{},
 	} {
 		r.Add(t)
 	}

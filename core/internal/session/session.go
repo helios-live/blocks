@@ -41,6 +41,11 @@ type Message struct {
 	// DurationMS is how long a tool call ran, on a tool-role message. It is
 	// UI metadata only; the provider wire format does not send it.
 	DurationMS float64 `json:"duration_ms,omitempty"`
+	// Reasoning is the model's thinking for this assistant message. Local
+	// Qwen3 models (and Claude's extended thinking) stream it separately from
+	// the answer; it is kept for display and deliberately not replayed to the
+	// provider as the assistant's content.
+	Reasoning string `json:"reasoning,omitempty"`
 }
 
 // Image is one inline image attachment, base64-encoded.
@@ -99,6 +104,27 @@ type Todo struct {
 	ActiveForm string `json:"activeForm,omitempty"`
 }
 
+// LLM is one session's model wiring (which provider, which models). It is
+// captured from the server's settings when the session is created and updated
+// whenever the user changes them in that session's Settings, so picking a model
+// in one tab never disturbs another. Credentials (API key, Claude token) are
+// deliberately not part of it: they are process-wide secrets, not a per-session
+// choice.
+type LLM struct {
+	Provider         string `json:"provider,omitempty"`
+	ChatModel        string `json:"chat_model,omitempty"`
+	JudgeModel       string `json:"judge_model,omitempty"`
+	Nitro            bool   `json:"nitro,omitempty"`
+	ClaudeChatModel  string `json:"claude_chat_model,omitempty"`
+	ClaudeJudgeModel string `json:"claude_judge_model,omitempty"`
+	LocalBaseURL     string `json:"local_base_url,omitempty"`
+	LocalChatModel   string `json:"local_chat_model,omitempty"`
+	LocalJudgeModel  string `json:"local_judge_model,omitempty"`
+	// LocalReason is a pointer so an explicitly cleared switch (reasoning left
+	// on) is distinguishable from one that was never set.
+	LocalReason *string `json:"local_reason,omitempty"`
+}
+
 type Session struct {
 	mu         sync.Mutex
 	ID         string    `json:"id"`
@@ -120,10 +146,42 @@ type Session struct {
 	// replayed to it.
 	ClaudeSessionID string `json:"claude_session_id,omitempty"`
 	ClaudeUpTo      int    `json:"claude_up_to,omitempty"`
+	// ClaudeSystem fingerprints the system prompt that conversation last
+	// received. Claude Code keeps a conversation's first system prompt on
+	// --resume (it ignores a new --system-prompt and --append-system-prompt),
+	// so a changed prompt has to be delivered inside the next user message.
+	ClaudeSystem string `json:"claude_system,omitempty"`
+
+	// Mode is this session's permission mode (see governor.Mode). Empty means
+	// the default mode. Each session carries its own, so switching modes in
+	// one tab never changes what another tab's agent may do.
+	Mode string `json:"mode,omitempty"`
+
+	// LLM is this session's model wiring. Nil means the session never had one
+	// pinned (a session created before this existed): the server then falls
+	// back to its global settings. New sessions capture the current global
+	// settings, so "the latest manually set model" is what a new tab starts
+	// with.
+	LLM *LLM `json:"llm,omitempty"`
 
 	// Permission memory: keys are approved "classes" like "bash:go test".
 	AllowSession map[string]bool      `json:"-"`
 	Audit        []PermissionDecision `json:"audit,omitempty"`
+
+	// Asks are the questions the agent put to the user (ask_user, or a loc
+	// script's ask()) with the replies, so the transcript can show them.
+	Asks []AskRecord `json:"asks,omitempty"`
+}
+
+// AskRecord is one question set and the user's reply. At is the number of
+// transcript messages when it was answered, which places it on reload. The
+// questions and answers are kept as the tools package's JSON.
+type AskRecord struct {
+	CallID    string          `json:"call_id,omitempty"`
+	Tool      string          `json:"tool,omitempty"`
+	At        int             `json:"at"`
+	Questions json.RawMessage `json:"questions"`
+	Answers   json.RawMessage `json:"answers,omitempty"`
 }
 
 func New(root string) *Session {
@@ -201,6 +259,21 @@ func (s *Session) Snapshot() []Message {
 	return out
 }
 
+// SnapshotForModel returns the transcript to send to a model, with each
+// assistant message's Reasoning cleared. Thinking is kept on the session for
+// display and reload, but it is not replayed: it is stale context the model
+// does not need, it bloats the prompt, and some endpoints would read a
+// reasoning field back as prior thinking. Provider requests are built from this
+// rather than Snapshot so the guarantee is made where the transcript is sent,
+// not only by the wire struct's field list.
+func (s *Session) SnapshotForModel() []Message {
+	out := s.Snapshot()
+	for i := range out {
+		out[i].Reasoning = ""
+	}
+	return out
+}
+
 // LastAssistant returns the concatenated content of the final assistant
 // message, or "" when the session has none. Subagents use it to hand their
 // conclusion back to the orchestrator without re-reading the whole transcript.
@@ -219,6 +292,23 @@ func (s *Session) Audit_log(d PermissionDecision) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Audit = append(s.Audit, d)
+}
+
+// AddAsk records an answered question set, placed after the current messages.
+func (s *Session) AddAsk(r AskRecord) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r.At = len(s.Messages)
+	s.Asks = append(s.Asks, r)
+}
+
+// AsksSnapshot returns a copy of the answered questions.
+func (s *Session) AsksSnapshot() []AskRecord {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]AskRecord, len(s.Asks))
+	copy(out, s.Asks)
+	return out
 }
 
 // AuditSnapshot returns a copy of the permission audit trail.
@@ -278,6 +368,58 @@ func (s *Session) SetClaude(id string) {
 	defer s.mu.Unlock()
 	s.ClaudeSessionID = id
 	s.ClaudeUpTo = len(s.Messages)
+}
+
+// ClaudeSystemPrint returns the fingerprint of the system prompt the Claude
+// Code conversation last received.
+func (s *Session) ClaudeSystemPrint() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ClaudeSystem
+}
+
+// SetClaudeSystemPrint records the fingerprint after a turn delivered it.
+func (s *Session) SetClaudeSystemPrint(p string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ClaudeSystem = p
+}
+
+// CurrentMode returns the session's permission mode under the lock.
+func (s *Session) CurrentMode() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Mode
+}
+
+// SetMode sets the session's permission mode. Callers validate it.
+func (s *Session) SetMode(m string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Mode = m
+}
+
+// CurrentLLM returns a copy of the session's LLM selection, or nil when the
+// session never pinned one (callers then fall back to the global settings).
+func (s *Session) CurrentLLM() *LLM {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.LLM == nil {
+		return nil
+	}
+	cp := *s.LLM
+	if s.LLM.LocalReason != nil {
+		r := *s.LLM.LocalReason
+		cp.LocalReason = &r
+	}
+	return &cp
+}
+
+// SetLLM pins this session's model wiring. Callers normalise the value.
+func (s *Session) SetLLM(llm *LLM) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.LLM = llm
 }
 
 // TodosSnapshot returns a copy of the current task list.

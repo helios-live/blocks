@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/alex/blocks/core/internal/provider"
-	"github.com/alex/blocks/core/internal/session"
+	"github.com/helios-live/blocks/core/internal/provider"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 func TestParse(t *testing.T) {
@@ -33,6 +33,37 @@ func TestParse(t *testing.T) {
 	}
 	if r := evs[3].Results; len(r) != 1 || r[0].CallID != "t1" || r[0].Content != "body" {
 		t.Fatalf("tool result not decoded: %+v", evs[3])
+	}
+}
+
+// Extended thinking streams on its own delta type and also appears as a
+// "thinking" content block on the assistant message; both must be decoded onto
+// Event.Thinking so blocks can show the model's reasoning.
+func TestParseThinking(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"s1"}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"Weighing "}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"options."}}}`,
+		`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Answer"}}}`,
+		`{"type":"assistant","message":{"id":"m1","content":[{"type":"thinking","thinking":"Weighing options."},{"type":"text","text":"Answer"}]}}`,
+		`{"type":"result","subtype":"success","result":"ok","session_id":"s1"}`,
+	}, "\n")
+	var evs []Event
+	if _, _, err := parse(strings.NewReader(stream), func(e Event) { evs = append(evs, e) }); err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 5 {
+		t.Fatalf("want 5 events, got %d: %+v", len(evs), evs)
+	}
+	if evs[0].Kind != "thinking" || evs[0].Thinking != "Weighing " || evs[1].Thinking != "options." {
+		t.Fatalf("thinking deltas not decoded: %+v", evs[:2])
+	}
+	if evs[2].Kind != "token" || evs[2].Text != "Answer" {
+		t.Fatalf("answer delta not decoded: %+v", evs[2])
+	}
+	// The assistant message carries the whole thinking plus the answer.
+	if evs[3].Kind != "assistant" || evs[3].Thinking != "Weighing options." || evs[3].Text != "Answer" {
+		t.Fatalf("assistant thinking block not decoded: %+v", evs[3])
 	}
 }
 

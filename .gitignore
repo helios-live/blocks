@@ -8,3 +8,7 @@ app/.dart_tool/
 dist/
 .tmp/
 *.log
+
+# local agent state & private mockups
+.dream/
+ux-mockups/

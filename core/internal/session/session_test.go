@@ -134,3 +134,68 @@ func TestTodosPersistRoundtrip(t *testing.T) {
 		t.Fatalf("todo roundtrip mismatch: %+v", todos)
 	}
 }
+
+func TestLLMPersistRoundtrip(t *testing.T) {
+	dir := t.TempDir()
+
+	// A fresh session has no pinned choice (the server fills this in).
+	a := New("/tmp/a")
+	if a.CurrentLLM() != nil {
+		t.Fatal("new session should have no LLM choice yet")
+	}
+
+	reason := "/no_think"
+	a.SetLLM(&LLM{Provider: "local", LocalChatModel: "qwen3:8b", LocalReason: &reason})
+	if err := a.Save(dir); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := Load(dir, a.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	llm := got.CurrentLLM()
+	if llm == nil || llm.Provider != "local" || llm.LocalChatModel != "qwen3:8b" {
+		t.Fatalf("llm roundtrip mismatch: %+v", llm)
+	}
+	if llm.LocalReason == nil || *llm.LocalReason != "/no_think" {
+		t.Fatalf("local reason mismatch: %+v", llm.LocalReason)
+	}
+
+	// CurrentLLM must return a copy: mutating it must not touch the session.
+	*llm.LocalReason = "changed"
+	if again := got.CurrentLLM(); again.LocalReason == nil || *again.LocalReason != "/no_think" {
+		t.Fatalf("CurrentLLM leaked internal state: %+v", again.LocalReason)
+	}
+
+	// A cleared reasoning switch is distinct from one that was never set.
+	empty := ""
+	b := New("/tmp/b")
+	b.SetLLM(&LLM{Provider: "local", LocalReason: &empty})
+	if b.CurrentLLM().LocalReason == nil || *b.CurrentLLM().LocalReason != "" {
+		t.Fatal("explicitly cleared reasoning switch was lost")
+	}
+}
+
+// Reasoning is display state: the model-facing snapshot drops it, while the
+// stored transcript keeps it so a reload still shows the thinking.
+func TestSnapshotForModelStripsReasoning(t *testing.T) {
+	s := New("/tmp/a")
+	s.Append(Message{Role: RoleUser, Content: "hi"})
+	s.Append(Message{Role: RoleAssistant, Content: "42", Reasoning: "hmm"})
+
+	for i, m := range s.SnapshotForModel() {
+		if m.Reasoning != "" {
+			t.Fatalf("message %d kept reasoning: %+v", i, m)
+		}
+	}
+	// The rest of the message survives untouched.
+	model := s.SnapshotForModel()
+	if model[1].Role != RoleAssistant || model[1].Content != "42" {
+		t.Fatalf("assistant message mangled: %+v", model[1])
+	}
+
+	// Clearing must not reach back into the session.
+	if got := s.Snapshot()[1].Reasoning; got != "hmm" {
+		t.Fatalf("SnapshotForModel mutated the stored transcript: %q", got)
+	}
+}
