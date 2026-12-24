@@ -20,7 +20,9 @@ echo "› building Go core (blocksd)"
 ( cd "$ROOT/core" && go build -o "$MACOS/blocksd" ./cmd/blocksd )
 
 echo "› compiling native shell"
-swiftc -O -framework AppKit -framework WebKit \
+# Without a target, swiftc requires the macOS version it runs on. Keep this at
+# LSMinimumSystemVersion in Info.plist.
+swiftc -O -target "$(uname -m)-apple-macos12.0" -framework AppKit -framework WebKit \
   -o "$MACOS/blocks" "$ROOT/native/main.swift"
 
 echo "› assembling bundle"
