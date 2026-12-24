@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/helios-live/blocks/core/internal/provider"
+	"github.com/helios-live/blocks/core/internal/session"
 )
 
 // claudeWindow is the context window Claude Code runs its models with.
@@ -23,13 +24,7 @@ func (s *Server) handleContext(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no session", http.StatusBadRequest)
 		return
 	}
-	s.mu.Lock()
-	llm := s.llmFor(st.sess)
-	s.mu.Unlock()
-	backend := llm.Provider
-	if backend == "" {
-		backend = providerOpenRouter
-	}
+	backend := s.backendName(st.sess)
 
 	if id := q.Get("item"); id != "" {
 		it, ok := st.agent.ContextItemContent(st.sess, backend, id)
@@ -48,6 +43,16 @@ func (s *Server) handleContext(w http.ResponseWriter, r *http.Request) {
 	}
 	rep.StripContent()
 	writeJSON(w, map[string]any{"report": rep, "window": s.contextWindow(r.Context(), backend, rep.Model)})
+}
+
+// backendName is the session's provider key.
+func (s *Server) backendName(sess *session.Session) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p := s.llmFor(sess).Provider; p != "" {
+		return p
+	}
+	return providerOpenRouter
 }
 
 // contextWindow is the model's context length, 0 when unknown (local servers

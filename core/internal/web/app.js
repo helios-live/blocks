@@ -102,7 +102,6 @@ const state = {
   tabs: [],
   activeId: null,
   settings: Object.assign({}, DEFAULT_SETTINGS),
-  words: [],
   // Provider model catalogue for the Settings pickers, for provider modelsFor.
   models: [],
   modelsFor: '',
@@ -125,6 +124,7 @@ function applyTheme(pref) {
   state.settings.theme = mode;
   const dark = mode === 'dark' || (mode === 'system' && themeMedia.matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  document.querySelectorAll('#themeSwitch button').forEach((b) => b.classList.toggle('on', b.dataset.themePref === mode));
   document.cookie = 'blocks_theme=' + encodeURIComponent(mode) + '; path=/; max-age=31536000; SameSite=Lax';
 }
 applyTheme(readThemeCookie() || 'system');
@@ -132,12 +132,13 @@ themeMedia.addEventListener('change', () => {
   if ((state.settings.theme || 'system') === 'system') applyTheme('system');
 });
 
-// ---------- bridge column resizing ----------
-// Two drag handles in orchestrator mode: the bridge's left edge (chat ⇄
-// subagents) and the board/rail seam (subagents ⇄ todo). Widths live in CSS
+// ---------- column resizing ----------
+// Drag handles: the right sidebar's left edge and, in orchestrator mode, the
+// bridge's left edge (chat ⇄ subagents) and the board/rail seam (subagents ⇄
+// todo). Widths live in CSS
 // vars on <body> and persist in a cookie (survives the per-launch port change,
 // like the theme). Double-click a handle to reset it.
-const BRIDGE_MIN_CHAT = 380, BRIDGE_MIN_BOARD = 260, RAIL_MIN = 180;
+const BRIDGE_MIN_CHAT = 380, BRIDGE_MIN_BOARD = 260, RAIL_MIN = 180, SIDE_MIN = 150;
 const bridgeLayout = (() => {
   try {
     const m = document.cookie.match(/(?:^|;\s*)blocks_layout=([^;]+)/);
@@ -150,6 +151,8 @@ function applyBridgeLayout() {
   else s.removeProperty('--bridge-w');
   if (bridgeLayout.rail) s.setProperty('--rail-w', bridgeLayout.rail + 'px');
   else s.removeProperty('--rail-w');
+  if (bridgeLayout.side) s.setProperty('--side-w', bridgeLayout.side + 'px');
+  else s.removeProperty('--side-w');
 }
 function saveBridgeLayout() {
   document.cookie = 'blocks_layout=' + encodeURIComponent(JSON.stringify(bridgeLayout)) +
@@ -158,7 +161,7 @@ function saveBridgeLayout() {
 function initBridgeResizers() {
   applyBridgeLayout();
   for (const h of document.querySelectorAll('.b-resizer')) {
-    const kind = h.dataset.resize; // 'bridge' | 'rail'
+    const kind = h.dataset.resize; // 'side' | 'bridge' | 'rail'
     h.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault();
@@ -169,7 +172,10 @@ function initBridgeResizers() {
       h.classList.add('dragging');
       document.body.classList.add('b-resizing');
       const move = (ev) => {
-        if (kind === 'bridge') {
+        if (kind === 'side') {
+          const max = Math.max(SIDE_MIN, innerWidth / 2); // max-width: 50vw
+          bridgeLayout.side = Math.round(Math.min(max, Math.max(SIDE_MIN, innerWidth - ev.clientX)));
+        } else if (kind === 'bridge') {
           const wr = ws.getBoundingClientRect();
           const railW = rail.getBoundingClientRect().width;
           const max = Math.max(0, wr.width - BRIDGE_MIN_CHAT);
@@ -404,7 +410,7 @@ function statusCard(src) {
     for (const it of arr(d[key])) {
       const o = typeof it === 'object' && it ? it : { text: it };
       rows.push(`<div class="st-row" data-k="${cls}"><span class="st-ic ${cls}">${ico}</span>` +
-        `<span class="st-grow">${md(o.text)}</span><span class="st-sm">${md(o.detail || '')}</span></div>`);
+        `<div class="st-grow">${md(o.text)}${o.detail ? '<div class="st-sm">' + md(o.detail) + '</div>' : ''}</div></div>`);
     }
   }
   if (rows.length) {
@@ -692,8 +698,11 @@ function hydrateMedia(root, sessionId, owner) {
 }
 
 // ---------- tabs ----------
+function makeTab() {
+  return { id: uid(), sessionId: null, root: '', projectId: '', title: 'New Tab', turns: [], busy: false, pending: null, draft: '', scrollTop: null, following: true, todos: [], planExpanded: true, subs: null, trayOpen: true, mode: 'chat', permMode: null, llm: null, activeAt: Date.now() };
+}
 function newTab(root) {
-  const t = { id: uid(), sessionId: null, root: '', projectId: '', title: 'New Tab', turns: [], busy: false, pending: null, draft: '', scrollTop: null, following: true, todos: [], planExpanded: true, subs: null, trayOpen: true, mode: 'chat', permMode: null, llm: null };
+  const t = makeTab();
   state.tabs.push(t);
   state.activeId = t.id;
   renderTabs();
@@ -732,6 +741,7 @@ function captureScroll() {
   t.scrollTop = t.following ? null : scroll.scrollTop;
 }
 function selectTab(id) {
+  if (!state.tabs.some((t) => t.id === id)) return; // closed while it was loading
   const cur = activeTab();
   if (cur) { cur.draft = input.value; captureScroll(); }
   state.activeId = id;
@@ -761,10 +771,51 @@ function selectTab(id) {
 // elements keeps the click target alive.
 function renderTabs() {
   const bar = $('tabbar');
-  const add = $('newTab');
   const ids = new Set();
+  const gids = new Set();
   let prev = null;
-  state.tabs.forEach((t) => {
+  const place = (el) => {
+    // Only move the node when its position actually changed: a move during a
+    // click can also abort it.
+    const want = prev ? prev.nextSibling : bar.firstChild;
+    if (el !== want) bar.insertBefore(el, want);
+    prev = el;
+  };
+  let sortBtn = $('tabSort');
+  if (!sortBtn) {
+    sortBtn = document.createElement('div');
+    sortBtn.id = 'tabSort';
+    sortBtn.className = 'tab-sort';
+    sortBtn.onclick = () => {
+      state.tabSort = state.tabSort === 'name' ? 'active' : 'name';
+      try { localStorage.setItem('blocks.tabsort', state.tabSort); } catch (_) {}
+      renderTabs();
+    };
+  }
+  const byName = state.tabSort === 'name';
+  sortBtn.textContent = byName ? 'A–Z' : 'Last active';
+  place(sortBtn);
+  for (const g of tabGroups(byName)) {
+    if (g.root) {
+      gids.add(g.root);
+      let gh = [...bar.querySelectorAll('.tab-group')].find((x) => x.dataset.root === g.root);
+      if (!gh) {
+        gh = document.createElement('div');
+        gh.className = 'tab-group';
+        gh.dataset.root = g.root;
+        gh.innerHTML = '<span class="tab-group-name"></span><span class="tab-group-add" title="New session">+</span>';
+        gh.querySelector('.tab-group-add').onclick = (e) => { e.stopPropagation(); newTab(g.root); };
+      }
+      const nm = gh.firstElementChild;
+      const label = basename(g.root) || g.root;
+      if (nm.textContent !== label) { nm.textContent = label; nm.title = g.root; }
+      place(gh);
+    }
+    g.tabs.forEach((t) => renderTab(t));
+  }
+  bar.querySelectorAll('.tab').forEach((e) => { if (!ids.has(e.dataset.tabId)) e.remove(); });
+  bar.querySelectorAll('.tab-group').forEach((e) => { if (!gids.has(e.dataset.root)) e.remove(); });
+  function renderTab(t) {
     ids.add(t.id);
     let el = bar.querySelector('.tab[data-tab-id="' + t.id + '"]');
     if (!el) {
@@ -804,14 +855,30 @@ function renderTabs() {
       tj.innerHTML = t.woke ? '<i></i>job ended' : '<span class="jpulse"></span>' + nrun;
       tj.title = t.woke ? 'A background job ended and woke this session' : nrun + ' background job' + (nrun === 1 ? '' : 's') + ' running';
     }
-    // Only move the node when its position actually changed: a move during a
-    // click can also abort it.
-    const want = prev ? prev.nextSibling : bar.firstChild;
-    if (el !== want) bar.insertBefore(el, want);
-    prev = el;
-  });
-  bar.querySelectorAll('.tab').forEach((e) => { if (!ids.has(e.dataset.tabId)) e.remove(); });
+    place(el);
+  }
 }
+// tabGroups buckets open tabs by project root (rootless tabs first, unheaded)
+// and orders tabs and groups by last activity or by name.
+function tabGroups(byName) {
+  const m = new Map();
+  for (const t of state.tabs) {
+    const k = t.root || '';
+    if (!m.has(k)) m.set(k, { root: k, tabs: [], at: 0 });
+    const g = m.get(k);
+    g.tabs.push(t);
+    g.at = Math.max(g.at, t.activeAt || 0);
+  }
+  const cmp = (x, y) => x.localeCompare(y, undefined, { sensitivity: 'base', numeric: true });
+  const gs = [...m.values()];
+  for (const g of gs) g.tabs.sort(byName ? (a, b) => cmp(a.title || '', b.title || '') : (a, b) => (b.activeAt || 0) - (a.activeAt || 0));
+  gs.sort((a, b) => {
+    if (!a.root !== !b.root) return a.root ? 1 : -1;
+    return byName ? cmp(basename(a.root) || a.root, basename(b.root) || b.root) : b.at - a.at;
+  });
+  return gs;
+}
+
 // startTabRename swaps the tab's title for an inline text field. (prompt() is
 // not usable here: the native WKWebView has no text-input panel, so it just
 // returns null.) Enter or blur commits, Escape cancels. The title span stays
@@ -1018,15 +1085,19 @@ function renderBridge() {
   renderRailTodo(t);
   renderRailInbox(t);
 
-  // --- board controls ---
-  const toggle = $('subsToggle');
-  if (toggle) {
-    toggle.textContent = t.trayOpen ? 'Hide' : 'Show';
-    toggle.onclick = () => {
-      t.trayOpen = !t.trayOpen;
-      const host = $('subsSections');
-      if (host) host.classList.toggle('hidden', !t.trayOpen);
-      toggle.textContent = t.trayOpen ? 'Hide' : 'Show';
+  // --- running jobs accordion ---
+  renderBridgeJobs(t);
+
+  // --- accordion: Subagents and Running jobs open/close independently ---
+  const accOpen = { subs: t.trayOpen !== false, jobs: t.jobsOpen !== false };
+  $('accSubs').classList.toggle('open', accOpen.subs);
+  $('accJobs').classList.toggle('open', accOpen.jobs);
+  for (const h of document.querySelectorAll('.b-acchead')) {
+    h.onclick = (e) => {
+      if (e.target.closest('button')) return;
+      if (h.dataset.acc === 'subs') t.trayOpen = t.trayOpen === false;
+      else t.jobsOpen = t.jobsOpen === false;
+      h.parentElement.classList.toggle('open');
     };
   }
   // Delegate sends the work through the SAME /message path the composer uses,
@@ -1040,6 +1111,37 @@ function renderBridge() {
         box.placeholder = 'Describe the work to split across subagents…';
       }
     };
+  }
+}
+
+// renderBridgeJobs lists the session's running background jobs in the
+// orchestrator's middle column. A row opens that job in the sidebar.
+function renderBridgeJobs(t) {
+  const host = $('bridgeJobs');
+  if (!host || !t) return;
+  const run = runningJobs(t).slice().reverse();
+  $('bridgeJobsSub').textContent = run.length ? String(run.length) : '';
+  if (!run.length) { host.innerHTML = '<div class="b-empty">none</div>'; return; }
+  host.innerHTML = '';
+  for (const j of run) {
+    const row = document.createElement('div');
+    row.className = 'jp-job';
+    row.innerHTML = '<div class="jp-row"><span class="jdot run"></span><span class="jp-cmd"></span>' +
+      '<span class="jp-meta" data-job-meta="' + j.id + '"></span>' +
+      '<button class="jp-stop" type="button">Stop</button></div>';
+    const cmd = row.querySelector('.jp-cmd');
+    cmd.textContent = j.cmd;
+    cmd.title = j.cmd;
+    row.querySelector('.jp-meta').textContent = jobMeta(j);
+    row.querySelector('.jp-row').onclick = (e) => { e.stopPropagation(); showJob(j.id); };
+    const stop = row.querySelector('.jp-stop');
+    stop.onclick = (e) => {
+      e.stopPropagation();
+      stop.disabled = true;
+      stop.textContent = 'Stopping…';
+      api('/jobs/stop', { session_id: t.sessionId, id: j.id }).catch(() => {});
+    };
+    host.appendChild(row);
   }
 }
 
@@ -1220,7 +1322,7 @@ function loadBridge() {
     .catch(() => {});
 }
 // ---------- rendering ----------
-const toolIcons = { read: '◧', glob: '✦', grep: '⌕', write: '✎', edit: '✎', delete: '⌫', bash: '⌘', js: 'ƒ', todo: '☑' };
+const toolIcons = { read: '◧', glob: '✦', grep: '⌕', write: '✎', edit: '✎', delete: '⌫', bash: '⌘', js: 'ƒ', todo: '☑', open_session: '⧉' };
 
 function renderTranscript() {
   const t = activeTab();
@@ -1242,24 +1344,38 @@ function renderTranscript() {
   // of the round: after the agent's last reply, just before your next message
   // (or at the very bottom for the live round). Clicking it opens that round's
   // log — thinking blocks and tool calls, in order — in place, below the line.
+  // Bottom of the pane, in order: queued messages (as sent), then the live
+  // round's ticker, then an open decision card if the agent ended on one.
+  const isQueued = (x) => x.kind === 'user' && x.pending;
+  const turns = t.turns.filter((x) => !isQueued(x)).concat(t.turns.filter(isQueued));
   const nodes = [];
-  const rounds = tickerOn ? tickerRounds(t) : null;
-  for (let i = 0; i < t.turns.length; i++) {
-    const turn = t.turns[i];
+  const rounds = tickerOn ? tickerRounds(t, turns) : null;
+  let liveNodes = [], lastDecide = null;
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
     const shown = turn.kind !== 'thinking' // shown in the composer bar instead
       && !(tickerOn && (turn.kind === 'tools' || turn.kind === 'reasoning'));
-    if (shown) nodes.push(renderTurn(t, turn));
+    if (shown) {
+      const n = renderTurn(t, turn);
+      nodes.push(n);
+      lastDecide = turn.kind === 'assistant' && hasDecide(turn.text) ? n : null;
+    }
     if (!tickerOn) continue;
     const r = rounds.byEnd.get(i);
     if (!r) continue;
     const line = tickerEl(t, r);
     if (!line) continue;
-    nodes.push(line);
-    if (r.key.tickerOpen) nodes.push(tickerOpenEl(t, r));
+    const out = r.current ? liveNodes : nodes;
+    out.push(line);
+    if (r.key.tickerOpen) out.push(tickerOpenEl(t, r));
     else {
       const tail = tickerTailEl(t, r);
-      if (tail) nodes.push(tail);
+      if (tail) out.push(tail);
     }
+  }
+  if (liveNodes.length) {
+    const at = lastDecide && nodes[nodes.length - 1] === lastDecide ? nodes.length - 1 : nodes.length;
+    nodes.splice(at, 0, ...liveNodes);
   }
   if(t.kind === 'thinking') {
     throttle(function(){syncChildren(streamEl, nodes)});
@@ -1439,15 +1555,28 @@ const turnNodes = new WeakMap(); // assistant turn -> { el, text, sid }
 const reasoningNodes = new WeakMap(); // reasoning turn -> { el, head, prev, body, tail, text, open }
 // ---------- background jobs (the js tool's exec(cmd, {background: true})) ----------
 // The server sends the session's jobs on a "jobs" event (and in /status). They
-// show as chips under the call that started them, in the jobs popover above
-// the composer, and on the tab. A job that ends unseen wakes the agent with a
+// show as chips under the call that started them, in the right sidebar below
+// the tabs, and on the tab. A job that ends unseen wakes the agent with a
 // note; that note renders as a job card instead of a user bubble.
 const JOB_NOTE = /^\[background job (\d+) (?:exited with code (-?\d+)|was killed) after ([\d.]+)s: ([^\n]*)\]\n?([\s\S]*)$/;
 function parseJobNote(text) {
   const m = JOB_NOTE.exec(text || '');
   if (!m) return null;
-  const out = m[5].replace(/^End of its output:\n/, '').replace(/\n?\(jobs\.output\(\d+, \{all: true\}\) has more\.\)\s*$/, '');
-  return { id: +m[1], killed: m[2] == null, code: m[2] == null ? null : +m[2], seconds: +m[3], cmd: m[4], output: out };
+  let cmd = m[4], rest = m[5], full = false;
+  const f = /^Full command: (".*")(?:\n|$)/.exec(rest);
+  if (f) {
+    try { cmd = JSON.parse(f[1]); full = true; rest = rest.slice(f[0].length); } catch (_) { /* keep the clipped one */ }
+  }
+  const out = rest.replace(/^End of its output:\n/, '').replace(/\n?\(jobs\.output\(\d+, \{all: true\}\) has more\.\)\s*$/, '');
+  return { id: +m[1], killed: m[2] == null, code: m[2] == null ? null : +m[2], seconds: +m[3], line: m[4], cmd, full, output: out };
+}
+// jobNoteCmd is the whole command of a note. Older notes carry only a clipped
+// line, so look for the job itself (ids restart, hence the prefix check).
+function jobNoteCmd(tab, n) {
+  if (n.full || !n.line.endsWith('…')) return n.cmd;
+  const start = n.line.slice(0, -1).replace(/\uFFFD+$/, '');
+  const j = ((tab && tab.jobs) || []).find((x) => x.id === n.id && x.cmd.trim().replace(/\n/g, ' ').startsWith(start));
+  return j ? j.cmd : n.cmd;
 }
 function fmtDur(s) {
   s = Math.max(0, s || 0);
@@ -1478,12 +1607,16 @@ function renderJobNote(tab, tr, n) {
   card.innerHTML = '<div class="jrow"><span class="chev">›</span><span class="jico">' + (cls === 'ok' ? '✓' : cls === 'bad' ? '!' : '■') + '</span>' +
     '<span class="jcmd"></span><span class="jcode">' + (n.killed ? 'stopped' : 'exit ' + n.code) + '</span>' +
     '<span class="jmeta">#' + n.id + ' · ' + fmtDur(n.seconds) + '</span><span class="jwoke">woke the agent</span></div>' +
-    (n.output.trim() ? '<pre class="jout"></pre>' : '');
-  card.querySelector('.jcmd').textContent = n.cmd;
-  card.querySelector('.jcmd').title = n.cmd;
-  const pre = card.querySelector('.jout');
-  if (pre) pre.textContent = n.output;
-  card.querySelector('.jrow').onclick = () => { tr.open = !tr.open; card.classList.toggle('open', tr.open); };
+    '<div class="jbody"><pre class="jbox jfull"></pre><pre class="jbox jout"></pre></div>';
+  card.querySelector('.jcmd').textContent = n.line;
+  const fill = () => {
+    const cmd = jobNoteCmd(tab, n);
+    card.querySelector('.jcmd').title = cmd;
+    card.querySelector('.jfull').textContent = cmd;
+  };
+  fill();
+  card.querySelector('.jout').textContent = n.output.trim() ? n.output : '(no output)';
+  card.querySelector('.jrow').onclick = () => { tr.open = !tr.open; if (tr.open) fill(); card.classList.toggle('open', tr.open); };
   el.appendChild(card);
   return el;
 }
@@ -1500,60 +1633,50 @@ function jobChips(tab, c) {
     b.innerHTML = '<span class="jdot ' + jobClass(j) + '"></span><span class="jid">#' + j.id + '</span><span class="jc"></span><span class="jid">· ' + esc(jobStatus(j)) + '</span>';
     b.querySelector('.jc').textContent = j.cmd;
     b.title = j.cmd;
-    b.onclick = (e) => { e.stopPropagation(); openJobsPop(j.id); };
+    b.onclick = (e) => { e.stopPropagation(); showJob(j.id); };
     row.appendChild(b);
   }
   return row;
 }
 
-const jobsUI = { open: false, expanded: new Set(), out: new Map(), timer: null };
-function renderJobsChip() {
-  const chip = $('jobsChip');
-  if (!chip) return;
+// The jobs panel always sits in the right sidebar, below the tabs, and lists
+// the active session's jobs. expanded and out are keyed by session + job id.
+const jobsUI = { expanded: new Set(), out: new Map(), timer: null, drawn: null };
+function jobKey(t, id) { return t.sessionId + ':' + id; }
+function renderJobs() {
   const t = activeTab();
+  if (bridgeActive(t)) renderBridgeJobs(t);
+  const host = $('sideJobs');
   const all = (t && t.jobs) || [];
+  // updateComposer calls this often: redraw only on a change, so a click or a
+  // selection in the panel survives.
+  const drawn = all.length ? JSON.stringify([t.sessionId, all, all.map((j) => jobsUI.expanded.has(jobKey(t, j.id)))]) : '';
+  if (drawn === jobsUI.drawn) return;
+  jobsUI.drawn = drawn;
+  const top = host.scrollTop;
+  host.innerHTML = '';
   const n = runningJobs(t).length;
-  chip.hidden = !all.length;
-  $('jobsLabel').textContent = n ? n + (n === 1 ? ' job running' : ' jobs running') : all.length + (all.length === 1 ? ' job' : ' jobs');
-  chip.querySelector('.jpulse').hidden = !n;
-  if (!all.length) { if (jobsUI.open) closeJobsPop(); return; }
-  chip.classList.toggle('on', jobsUI.open);
-  if (jobsUI.open) renderJobsPop();
-}
-function openJobsPop(id) {
-  jobsUI.open = true;
-  if (id != null) jobsUI.expanded = new Set([id]);
-  renderJobsChip();
-  pollJobs();
-}
-function closeJobsPop() {
-  jobsUI.open = false;
-  clearTimeout(jobsUI.timer);
-  $('jobsPop').hidden = true;
-  $('jobsChip').classList.remove('on');
-}
-function renderJobsPop() {
-  const pop = $('jobsPop');
-  const chip = $('jobsChip');
-  const t = activeTab();
-  if (!t || chip.hidden) { pop.hidden = true; return; }
-  pop.innerHTML = '<div class="jp-head">Background jobs <span>this session</span></div>';
-  for (const j of (t.jobs || []).slice().reverse()) {
-    const open = jobsUI.expanded.has(j.id);
+  const head = document.createElement('div');
+  head.className = 'jp-head';
+  head.innerHTML = 'Background jobs' + (n ? '<span><i class="jpulse"></i>' + n + '</span>' : all.length ? '' : '<span>none</span>');
+  host.appendChild(head);
+  for (const j of all.slice().reverse()) {
+    const key = jobKey(t, j.id);
+    const open = jobsUI.expanded.has(key);
     const row = document.createElement('div');
     row.className = 'jp-job' + (open ? ' open' : '');
+    row.dataset.job = j.id;
     row.innerHTML = '<div class="jp-row"><span class="jdot ' + jobClass(j) + '"></span><span class="jp-cmd"></span>' +
-      '<span class="jp-meta" data-job-meta="' + j.id + '"></span>' +
-      (j.state === 'running' ? '<button class="jp-stop" type="button">Stop</button>' : '') + '</div>' +
+      (j.state === 'running' ? '<button class="jp-stop" type="button">Stop</button>' : '') +
+      '<span class="jp-meta" data-job-meta="' + j.id + '"></span></div>' +
       (open ? '<pre class="jp-tail" data-job-tail="' + j.id + '"></pre>' : '');
     const cmd = row.querySelector('.jp-cmd');
     cmd.textContent = j.cmd;
     cmd.title = j.cmd;
     row.querySelector('.jp-meta').textContent = jobMeta(j);
     row.querySelector('.jp-row').onclick = () => {
-      if (open) jobsUI.expanded.delete(j.id); else jobsUI.expanded.add(j.id);
-      renderJobsPop();
-      pollJobs();
+      if (open) jobsUI.expanded.delete(key); else jobsUI.expanded.add(key);
+      renderJobs();
     };
     const stop = row.querySelector('.jp-stop');
     if (stop) stop.onclick = (e) => {
@@ -1562,32 +1685,39 @@ function renderJobsPop() {
       stop.textContent = 'Stopping…';
       api('/jobs/stop', { session_id: t.sessionId, id: j.id }).catch(() => {});
     };
-    if (open) row.querySelector('.jp-tail').textContent = jobsUI.out.get(t.sessionId + ':' + j.id) || '…';
-    pop.appendChild(row);
+    if (open) row.querySelector('.jp-tail').textContent = jobsUI.out.get(key) || '…';
+    host.appendChild(row);
   }
-  const r = chip.getBoundingClientRect();
-  pop.style.left = Math.max(8, Math.min(r.left, innerWidth - 548)) + 'px';
-  pop.style.bottom = (innerHeight - r.top + 8) + 'px';
-  pop.hidden = false;
-  pop.querySelectorAll('.jp-tail').forEach((p) => { p.scrollTop = p.scrollHeight; });
+  host.scrollTop = top;
+  host.querySelectorAll('.jp-tail').forEach((p) => { p.scrollTop = p.scrollHeight; });
+  pollJobs();
+}
+// showJob opens one job in the sidebar and brings it into view.
+function showJob(id) {
+  const t = activeTab();
+  if (!t) return;
+  jobsUI.expanded.add(jobKey(t, id));
+  renderJobs();
+  const row = $('sideJobs').querySelector('[data-job="' + id + '"]');
+  if (row) row.scrollIntoView({ block: 'nearest' });
 }
 // pollJobs fetches the output of the open rows, every second while one runs.
 // It updates the tails in place, so a selection in an idle one survives.
 async function pollJobs() {
   clearTimeout(jobsUI.timer);
   const t = activeTab();
-  if (!jobsUI.open || !t) return;
-  const want = (t.jobs || []).filter((j) => jobsUI.expanded.has(j.id));
+  if (!t) return;
+  const want = (t.jobs || []).filter((j) => jobsUI.expanded.has(jobKey(t, j.id)));
   await Promise.all(want.map(async (j) => {
     try {
       const r = await apiGet('/jobs/output?session_id=' + encodeURIComponent(t.sessionId) + '&id=' + j.id);
       if (!r.ok) return;
       const o = await r.json();
       const text = o.output || '(no output yet)';
-      const key = t.sessionId + ':' + j.id;
+      const key = jobKey(t, j.id);
       if (jobsUI.out.get(key) === text) return;
       jobsUI.out.set(key, text);
-      const pre = $('jobsPop').querySelector('[data-job-tail="' + j.id + '"]');
+      const pre = activeTab() === t && $('sideJobs').querySelector('[data-job-tail="' + j.id + '"]');
       if (pre) {
         const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
         pre.textContent = text;
@@ -1595,7 +1725,8 @@ async function pollJobs() {
       }
     } catch (_) { /* next tick */ }
   }));
-  if (jobsUI.open && want.some((j) => j.state === 'running')) jobsUI.timer = setTimeout(pollJobs, 1000);
+  clearTimeout(jobsUI.timer); // another poll may have finished meanwhile
+  if (want.some((j) => j.state === 'running')) jobsUI.timer = setTimeout(pollJobs, 1000);
 }
 // ---------- session context popup ----------
 // The chip shows how full the model's context is; the popup breaks it down by
@@ -1638,13 +1769,66 @@ function renderCtxChip() {
   const used = c.report.measured || c.report.total, w = c.window;
   const frac = w ? Math.min(1, used / w) : 0;
   const est = c.report.measured ? '' : '~';
-  $('ctxLabel').textContent = est + (w ? Math.round(frac * 100) + '%' : fmtTok(used));
-  const arc = chip.querySelector('.ctx-arc');
-  const L = 2 * Math.PI * 7.5;
-  arc.style.strokeDasharray = (frac * L) + ' ' + L;
+  chip.querySelector('.ctx-fill').style.height = (frac * 100) + '%';
   chip.classList.toggle('warn', frac >= 0.85);
   chip.classList.toggle('on', ctxUI.open);
-  chip.title = 'Context: ' + est + fmtTok(used) + (w ? ' / ' + fmtTok(w) : '') + ' tokens';
+  chip.title = 'Context: ' + est + (w ? Math.round(frac * 100) + '% · ' : '') + fmtTok(used) + (w ? ' / ' + fmtTok(w) : '') + ' tokens';
+}
+// A prune is one line in the transcript: it spins while running, then settles
+// into its result in place.
+const runningPrune = (t) => t.turns.find((x) => x.kind === 'prune' && x.running);
+function startPrune(t) {
+  clearThinking(t);
+  if (!runningPrune(t)) t.turns.push({ kind: 'prune', running: true });
+}
+function dropPrune(t) { t.turns = t.turns.filter((x) => !(x.kind === 'prune' && x.running)); }
+function endPrune(t, e) {
+  const asked = t.pruneAsked;
+  t.pruneAsked = false;
+  // An automatic prune that found nothing leaves no line behind.
+  if (!e.count && !e.text && !asked) { dropPrune(t); return; }
+  let tr = runningPrune(t);
+  if (!tr) { tr = { kind: 'prune' }; t.turns.push(tr); }
+  Object.assign(tr, { running: false, count: e.count || 0, freed: e.freed || 0, error: e.text || '' });
+}
+// The node is reused across renders so the spinner does not restart.
+const pruneNodes = new WeakMap(); // turn -> { el, running }
+function pruneEl(tr) {
+  const had = pruneNodes.get(tr);
+  if (had && had.running === tr.running) return had.el;
+  const el = document.createElement('div');
+  let icon = '<span class="spin"></span>', label = 'Pruning', extra = '';
+  if (tr.running) el.className = 'turn prune running';
+  else if (tr.error) { el.className = 'turn prune failed'; icon = '✕'; label = 'Prune failed'; el.title = tr.error; }
+  else if (!tr.count) { el.className = 'turn prune'; icon = ''; label = 'Nothing to prune'; }
+  else {
+    el.className = 'turn prune done';
+    icon = '✓';
+    label = 'Pruned ' + tr.count + (tr.count === 1 ? ' message' : ' messages');
+    extra = '−' + fmtTok(tr.freed) + ' tokens';
+  }
+  el.innerHTML = '<span class="prune-chip">' + (icon ? '<span class="prune-ico">' + icon + '</span>' : '') +
+    '<span>' + label + '</span>' + (extra ? '<span class="prune-freed">' + extra + '</span>' : '') + '</span>';
+  pruneNodes.set(tr, { el, running: tr.running });
+  return el;
+}
+// pruneNow drops what the model no longer needs from its context; the result
+// arrives as a "pruned" event.
+async function pruneNow(t) {
+  const wasBusy = t.busy;
+  t.pruneAsked = true;
+  if (!wasBusy) { startPrune(t); setBusy(t, true); }
+  if (t.id === state.activeId) rerender(true);
+  try {
+    const r = await api('/prune', { session_id: t.sessionId });
+    // 502: the prune itself failed, which its "pruned" event already shows.
+    if (r.status >= 300 && r.status !== 502) throw new Error((await r.text()).trim());
+  } catch (err) {
+    t.pruneAsked = false;
+    if (!wasBusy) { dropPrune(t); reconcile(t); }
+    t.turns.push({ kind: 'error', text: String(err.message || err) });
+    if (t.id === state.activeId) rerender(true);
+  }
 }
 function openCtxPop() { ctxUI.open = true; renderCtxPop(); renderCtxChip(); refreshCtx(activeTab()); }
 function closeCtxPop() { ctxUI.open = false; $('ctxPop').hidden = true; const c = $('ctxChip'); if (c) c.classList.remove('on'); }
@@ -1673,7 +1857,8 @@ function renderCtxPop() {
   const est = rep.measured ? '' : '~';
   const usedTok = (n) => est + fmtTok(n);
   const secs = rep.sections || [];
-  let h = '<div class="cx-head">Context</div>';
+  let h = '<div class="cx-head"><span>Context</span><span class="cx-prune">';
+  h += '<button data-prune-now' + (t.busy ? ' disabled' : '') + '>Prune</button></span></div>';
   h += '<div class="cx-sum"><span>' + (w ? est + Math.round(used / w * 100) + '% used' : usedTok(used) + ' tokens') + '</span><span class="cx-dim">' +
     usedTok(used) + (w ? ' / ' + fmtTok(w) : '') + '</span></div>';
   if (w) {
@@ -1683,34 +1868,30 @@ function renderCtxPop() {
     '</div>';
   h += '<div class="cx-list">';
   for (const s of secs) {
-    h += '<div class="cx-row"><span class="cx-sw" style="background:' + (CTX_COLORS[s.key] || '#999') + '"></span><span class="cx-name">' + esc(s.label) +
-      '</span><span class="cx-num">' + estTok(s.tokens, s.exact) + '</span><span class="cx-pc">' + ctxPct(s.tokens, w, s.exact) + '</span></div>';
-  }
-  if (w) h += '<div class="cx-row cx-gap"><span class="cx-sw free"></span><span class="cx-name">Free space</span><span class="cx-num">' +
-    usedTok(Math.max(0, w - used)) + '</span><span class="cx-pc">' + (w ? est + (Math.max(0, w - used) / w * 100).toFixed(1) + '%' : '—') + '</span></div>';
-  h += '<div class="cx-sep"></div>';
-  for (const s of secs) {
     const open = ctxUI.expanded.has(s.key);
-    h += '<div class="cx-sec' + (open ? ' open' : '') + '"><div class="cx-row cx-toggle" data-sec="' + esc(s.key) + '"><span class="cx-chev">›</span><span class="cx-name">' +
-      esc(s.label) + '</span><span class="cx-cnt">' + s.items.length + '</span></div>';
+    h += '<div class="cx-sec' + (open ? ' open' : '') + '"><div class="cx-row cx-toggle" data-sec="' + esc(s.key) + '"><span class="cx-chev">›</span><span class="cx-sw" style="background:' + (CTX_COLORS[s.key] || '#999') + '"></span><span class="cx-name">' +
+      esc(s.label) + ' <span class="cx-dim">' + s.items.length + '</span></span><span class="cx-num">' + estTok(s.tokens, s.exact) + '</span><span class="cx-pc">' + ctxPct(s.tokens, w, s.exact) + '</span></div>';
     if (open) {
       if (s.note) h += '<div class="cx-note cx-in">' + esc(s.note) + '</div>';
-      // newest messages first: that is what you usually want to inspect
-      const items = s.key === 'messages' ? s.items.slice().reverse() : s.items.slice().sort((a, b) => b.tokens - a.tokens);
+      // messages in conversation order, the rest largest first
+      const items = s.key === 'messages' ? s.items : s.items.slice().sort((a, b) => b.tokens - a.tokens);
       for (const it of items) {
         const iopen = ctxUI.items.has(it.id);
-        h += '<div class="cx-item' + (iopen ? ' open' : '') + '"><div class="cx-irow" data-item="' + esc(it.id) + '"><span class="cx-chev">›</span><span class="cx-iname">' + esc(it.label) +
-          (it.detail ? ' <span class="cx-dim">' + esc(it.detail) + '</span>' : '') + '</span><span class="cx-num">' + estTok(it.tokens, it.exact) + '</span></div>';
+        h += '<div class="cx-item' + (iopen ? ' open' : '') + (it.pruned ? ' pruned' : '') + '"><div class="cx-irow" data-item="' + esc(it.id) + '"><span class="cx-chev">›</span><span class="cx-iname">' + esc(it.label) +
+          (it.detail ? ' <span class="cx-dim">' + esc(it.detail) + '</span>' : '') + '</span><span class="cx-num">' + estTok(it.tokens, it.exact) + '</span><span class="cx-pc"></span></div>';
         if (iopen) h += '<pre class="cx-body" data-ctx-item="' + esc(it.id) + '">' + esc(ctxUI.bodies.get(t.sessionId + '|' + it.id) || '…') + '</pre>';
         h += '</div>';
       }
     }
     h += '</div>';
   }
+  if (w) h += '<div class="cx-row cx-gap"><span class="cx-chev"></span><span class="cx-sw free"></span><span class="cx-name">Free space</span><span class="cx-num">' +
+    usedTok(Math.max(0, w - used)) + '</span><span class="cx-pc">' + (w ? est + (Math.max(0, w - used) / w * 100).toFixed(1) + '%' : '—') + '</span></div>';
   h += '</div>';
   if (rep.note) h += '<div class="cx-note cx-foot">' + esc(rep.note) + '</div>';
   pop.innerHTML = h;
   pop.querySelector('.cx-list').scrollTop = scroll;
+  pop.querySelector('[data-prune-now]').onclick = () => { closeCtxPop(); pruneNow(t); };
   pop.querySelectorAll('[data-sec]').forEach((el) => {
     el.onclick = () => { const k = el.dataset.sec; if (ctxUI.expanded.has(k)) ctxUI.expanded.delete(k); else ctxUI.expanded.add(k); renderCtxPop(); };
   });
@@ -1726,6 +1907,80 @@ function renderCtxPop() {
   pop.style.bottom = (innerHeight - r.top + 8) + 'px';
   pop.hidden = false;
 }
+// ---------- plan usage (Claude) ----------
+// The model chip's ring shows the 5-hour limit; clicking it opens both limits.
+const usageUI = { open: false, data: null, at: 0, loading: false };
+async function refreshUsage(force) {
+  if (usageUI.loading || (!force && Date.now() - usageUI.at < 60000)) return;
+  usageUI.loading = true;
+  try {
+    const r = await apiGet('/usage');
+    if (r.ok) { usageUI.data = await r.json(); }
+  } catch (_) { /* keep the last numbers */ }
+  usageUI.at = Date.now();
+  usageUI.loading = false;
+  renderUsageRing();
+  if (usageUI.open) renderUsagePop();
+}
+function usageSev(p) { return p >= 90 ? 'crit' : p >= 75 ? 'warn' : ''; }
+function renderUsageRing() {
+  const ring = $('usageRing');
+  if (!ring) return;
+  $('usageChip').hidden = !isClaude();
+  const u = isClaude() ? usageUI.data : null;
+  const p = u && u.five_hour ? u.five_hour.pct : 0;
+  const arc = ring.querySelector('.ctx-arc');
+  const L = 2 * Math.PI * 7.5;
+  arc.style.strokeDasharray = (Math.min(1, p / 100) * L) + ' ' + L;
+  ring.classList.remove('warn', 'crit');
+  const sev = usageSev(Math.max(p, u && u.weekly ? u.weekly.pct : 0));
+  if (sev) ring.classList.add(sev);
+  $('usageChip').title = u ? '5-hour ' + Math.round(p) + '%' + (u.weekly ? ' · Weekly ' + Math.round(u.weekly.pct) + '%' : '') : '';
+  if (isClaude() && !usageUI.data) refreshUsage();
+}
+function fmtReset(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return '';
+  const time = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const sameDay = d.toDateString() === new Date().toDateString();
+  return 'Resets ' + (sameDay ? 'at ' + time : d.toLocaleDateString([], { weekday: 'short' }) + ' ' + time);
+}
+function renderUsagePop() {
+  const pop = $('usagePop');
+  const u = usageUI.data;
+  if (!u) { pop.hidden = true; return; }
+  const plan = u.plan ? ' · ' + u.plan.charAt(0).toUpperCase() + u.plan.slice(1) : '';
+  let h = '<div class="us-head">Usage limits' + esc(plan) + '</div>';
+  const row = (name, w) => {
+    if (!w) return '';
+    const p = Math.max(0, Math.min(100, w.pct));
+    return '<div class="us-row"><span class="us-name">' + name + '</span><span class="us-reset">' + esc(fmtReset(w.resets_at)) +
+      '</span><span class="us-pc">' + Math.round(p) + '%</span></div><div class="us-bar"><i class="' + usageSev(p) + '" style="width:' + p + '%"></i></div>';
+  };
+  h += row('5-hour limit', u.five_hour) + row('Weekly · all models', u.weekly);
+  pop.innerHTML = h;
+  const r = $('usageChip').getBoundingClientRect();
+  pop.style.left = Math.max(8, Math.min(r.left - 12, innerWidth - 368)) + 'px';
+  pop.style.bottom = (innerHeight - r.top + 8) + 'px';
+  pop.hidden = false;
+}
+function closeUsagePop() { usageUI.open = false; $('usagePop').hidden = true; }
+function initUsageUI() {
+  $('usageChip').addEventListener('click', (e) => {
+    if (!isClaude()) return;
+    e.stopPropagation();
+    if (usageUI.open) { closeUsagePop(); return; }
+    usageUI.open = true;
+    renderUsagePop();
+    refreshUsage(true);
+  });
+  document.addEventListener('click', (e) => {
+    if (usageUI.open && !$('usagePop').contains(e.target)) closeUsagePop();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && usageUI.open) closeUsagePop(); });
+  setInterval(() => { if (isClaude()) refreshUsage(); }, 5 * 60000);
+}
 function initCtxUI() {
   $('ctxChip').onclick = (e) => { e.stopPropagation(); if (ctxUI.open) closeCtxPop(); else openCtxPop(); };
   document.addEventListener('click', (e) => {
@@ -1738,13 +1993,6 @@ function initCtxUI() {
 }
 
 function initJobsUI() {
-  $('jobsChip').onclick = (e) => { e.stopPropagation(); if (jobsUI.open) closeJobsPop(); else openJobsPop(); };
-  document.addEventListener('click', (e) => {
-    if (!jobsUI.open) return;
-    if ($('jobsPop').contains(e.target) || $('jobsChip').contains(e.target) || (e.target.closest && e.target.closest('.jobchip'))) return;
-    closeJobsPop();
-  });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && jobsUI.open) closeJobsPop(); });
   // live clocks on running jobs
   setInterval(() => {
     const t = activeTab();
@@ -1754,11 +2002,11 @@ function initJobsUI() {
       if (j) el.textContent = jobMeta(j);
     });
   }, 1000);
-  addEventListener('resize', () => { if (jobsUI.open) renderJobsPop(); });
 }
 
 function renderTurn(tab, tr) {
-  if (tr.kind === 'user' && !tr.pending) {
+  if (tr.kind === 'prune') return pruneEl(tr);
+  if (tr.kind === 'user') {
     const n = parseJobNote(tr.text);
     if (n) return renderJobNote(tab, tr, n);
   }
@@ -1966,8 +2214,14 @@ function renderTurn(tab, tr) {
 function toolArgLabel(c) {
   try {
     const o = JSON.parse(c.args);
+    if (c.tool === 'open_session') return o.title || o.message || '';
     return o.path || o.pattern || o.command || o.code || o.question || (o.questions && o.questions.map((q) => q.question).join(' · ')) || c.args || '';
   } catch (_) { return c.args || ''; }
+}
+
+// sessionArgs reads an open_session call's arguments.
+function sessionArgs(args) {
+  try { return JSON.parse(args) || {}; } catch (_) { return {}; }
 }
 
 // toolPillArg shows only the command itself (bash) or the target path/pattern,
@@ -1975,6 +2229,11 @@ function toolArgLabel(c) {
 function toolPillArg(c) {
   const v = toolArgLabel(c);
   return String(v).replace(/\s+/g, ' ').trim();
+}
+
+// hasDecide: the text carries a status card with open decisions.
+function hasDecide(text) {
+  return /```status[\s\S]*?"decide"\s*:\s*\[\s*\{/.test(text || '');
 }
 
 // --- in-flow ticker (experiment) ---------------------------------------------
@@ -1993,10 +2252,10 @@ try { tickerOn = localStorage.getItem('blocks.ticker.v2') !== '0'; } catch (_) {
 // drawn — and a key object (its first turn) that
 // holds the round's open/closed state and its reused DOM line. Only the
 // current round (the newest one that is not just queued messages) can be live.
-function tickerRounds(tab) {
+function tickerRounds(tab, turns = tab.turns) {
   const list = [];
   let cur = null;
-  tab.turns.forEach((tr, i) => {
+  turns.forEach((tr, i) => {
     if (tr.kind === 'user') {
       if (!cur || cur.hasWork || !cur.leadUser) {
         cur = { key: tr, turns: [], anchor: -1, leadUser: true, hasWork: false, queued: true, current: false };
@@ -2039,7 +2298,8 @@ function tickerState(tab, round) {
   // The reasoning block being streamed right now, if any: it must be the newest
   // turn, otherwise the model has moved on (a tool is running, or it is writing
   // the answer) and an older block's words would be stale.
-  const tail = round.current ? tab.turns[tab.turns.length - 1] : null;
+  const real = tab.turns.filter((x) => !(x.kind === 'user' && x.pending));
+  const tail = round.current ? real[real.length - 1] : null;
   const thought = tail && tail.kind === 'reasoning' ? tail : null;
   // Whether this turn has ANY thinking to show in the expanded log; that alone
   // is enough to give the run a ticker line, even with no tool calls.
@@ -2076,7 +2336,8 @@ function tickerEl(tab, round) {
   // Only the current round can be working; earlier rounds are finished, even
   // if a call never reported back.
   const thinking = round.current && tab.turns.some((x) => x.kind === 'thinking');
-  const working = round.current && !s.pending && (thinking || tab.busy);
+  const pruning = round.current && !!runningPrune(tab); // has its own line
+  const working = round.current && !s.pending && !pruning && (thinking || tab.busy);
   const live = (s.pending && round.current) || working;
   const cls = live ? '' : s.denied ? 'err' : '';
   // The line shows what is happening: the running command, else the thinking
@@ -2086,7 +2347,7 @@ function tickerEl(tab, round) {
   if (s.pending && s.last && round.current) { name = s.last.tool; arg = toolPillArg(s.last); }
   else if (working && s.thought) { name = 'thinking'; arg = tickerPreview(s.thought.text); }
   else if (working) { name = thinking ? 'thinking' : 'writing'; arg = ''; }
-  else if (round.current) { name = 'idle'; arg = 'waiting for you'; }
+  else if (round.current && !pruning) { name = 'idle'; arg = 'waiting for you'; }
   else { name = 'done'; arg = s.last ? toolPillArg(s.last) : ''; }
 
   const key = round.key;
@@ -2096,7 +2357,8 @@ function tickerEl(tab, round) {
     el.className = 'turn ticker';
     el.innerHTML = '<span class="tspin"></span><span class="tname"></span>' +
       '<span class="targ"></span><span class="tsep">·</span><span class="tprog"></span>' +
-      '<span class="tsep tsep-denied">·</span><span class="tprog tdenied"></span>';
+      '<span class="tsep tsep-denied">·</span><span class="tprog tdenied"></span>' +
+      '<span class="tsep tsep-tok">·</span><span class="tprog ttok"></span>';
     el.title = 'Activity — click to expand thinking and all tool calls';
     el.onclick = () => { key.tickerOpen = !key.tickerOpen; rerender(); };
     st = {
@@ -2108,6 +2370,8 @@ function tickerEl(tab, round) {
       prog: el.querySelector('.tprog'),
       sepDenied: el.querySelector('.tsep-denied'),
       denied: el.querySelector('.tdenied'),
+      sepTok: el.querySelector('.tsep-tok'),
+      tok: el.querySelector('.ttok'),
     };
     tickerNodes.set(key, st);
   }
@@ -2133,6 +2397,11 @@ function tickerEl(tab, round) {
   st.denied.textContent = denyShown ? `${s.denied} denied` : '';
   st.denied.hidden = !denyShown;
   st.sepDenied.hidden = !denyShown;
+  const tin = key.tokIn || 0, tout = key.tokOut || 0;
+  const tok = tin || tout ? `↑${fmtTok(tin)} ↓${fmtTok(tout)}` : '';
+  if (st.tok.textContent !== tok) st.tok.textContent = tok;
+  st.tok.hidden = !tok;
+  st.sepTok.hidden = !tok;
   return st.el;
 }
 
@@ -2192,8 +2461,6 @@ function tickerOpenEl(tab, round) {
 function setTicker(on) {
   tickerOn = on;
   try { localStorage.setItem('blocks.ticker.v2', on ? '1' : '0'); } catch (_) {}
-  const b = $('tickerBtn');
-  if (b) { b.classList.toggle('on', on); b.textContent = on ? 'Ticker: on' : 'Ticker: off'; }
   rerender();
 }
 
@@ -2273,7 +2540,9 @@ function renderTool(tab, c) {
     ? `<div class="tcmd hl">${highlightCommand(toolArgLabel(c))}</div>`
     : c.tool === 'js'
       ? `<div class="tcmd tcode hl">${highlightFile(String(toolArgLabel(c)), 'script.js')}</div>`
-      : '';
+      : c.tool === 'open_session'
+        ? `<div class="tcmd">${esc(sessionArgs(c.args).message)}</div>`
+        : '';
 
   const load = () => {
     if (body.dataset.loaded) return;
@@ -2488,6 +2757,7 @@ function updateComposer() {
   const stopBtn = $('stopBtn');
   if (stopBtn) stopBtn.hidden = !busy;
   $('modelName').textContent = activeChatModel() || '—';
+  renderUsageRing();
   const nitroChip = $('nitroChip');
   if (nitroChip) {
     nitroChip.hidden = isClaude() || isLocal();
@@ -2503,7 +2773,7 @@ function updateComposer() {
     modeChip.classList.toggle('warn', !!mode.warn);
     modeChip.title = mode.hint;
   }
-  renderJobsChip();
+  renderJobs();
   renderCtxChip();
   const rootLabel = $('rootLabel');
   const cr = composeRoot(t);
@@ -2512,8 +2782,9 @@ function updateComposer() {
 }
 function setBusy(tab, b) {
   tab.busy = b;
+  tab.activeAt = Date.now();
   if (b) startWatch(tab); else stopWatch(tab);
-  if (!b) { clearThinking(tab); settleCalls(tab); }
+  if (!b) { clearThinking(tab); dropPrune(tab); settleCalls(tab); }
   renderTabs();
   updateComposer();
   if (swRepaint) swRepaint();
@@ -2640,7 +2911,7 @@ async function reconcile(tab) {
   if (j.jobs && JSON.stringify(j.jobs) !== JSON.stringify(tab.jobs || [])) {
     tab.jobs = j.jobs;
     renderTabs();
-    if (tab.id === state.activeId) renderJobsChip();
+    if (tab.id === state.activeId) renderJobs();
     changed = true;
   }
   if (changed && tab.id === state.activeId) {
@@ -2675,12 +2946,15 @@ function onEvent(e) {
   // painted onto whichever tab happens to be active. Only events with no
   // session (rare) fall back to the active tab.
   const tab = e.session_id ? tabBySession(e.session_id) : activeTab();
-  if (!tab) return;
+  if (!tab && e.type !== 'session_opened') return;
   switch (e.type) {
+    case 'session_opened':
+      sessionOpened(e);
+      return;
     case 'jobs':
       tab.jobs = e.jobs || [];
       renderTabs();
-      if (tab.id === state.activeId) { renderJobsChip(); rerenderSoon(); }
+      if (tab.id === state.activeId) { renderJobs(); rerenderSoon(); }
       return;
     case 'queued':
       // Optimistically rendered when the user pressed Enter; nothing to do.
@@ -2704,6 +2978,15 @@ function onEvent(e) {
       // session was idle): show it running.
       if (!tab.busy) { addThinking(tab); setBusy(tab, true); }
       if (tab.id === state.activeId) rerender();
+      return;
+    }
+    case 'usage': {
+      // Summed onto the live round, shown on its ticker line.
+      const r = tickerRounds(tab).list.find((x) => x.current);
+      if (!r) return;
+      r.key.tokIn = (r.key.tokIn || 0) + (e.tok_in || 0);
+      r.key.tokOut = (r.key.tokOut || 0) + (e.tok_out || 0);
+      if (tab.id === state.activeId) rerenderSoon();
       return;
     }
     case 'token': {
@@ -2809,6 +3092,16 @@ function onEvent(e) {
       tab.pending = e;
       if (tab.id === state.activeId) syncPermit();
       return;
+    case 'pruning':
+      startPrune(tab);
+      if (!tab.busy) setBusy(tab, true);
+      if (tab.id === state.activeId) rerender();
+      return;
+    case 'pruned':
+      endPrune(tab, e);
+      refreshCtx(tab);
+      if (tab.id === state.activeId) rerender();
+      return;
     case 'todos':
       tab.todos = e.todos || [];
       if (tab.id === state.activeId) renderPlan();
@@ -2832,6 +3125,7 @@ function onEvent(e) {
       return;
     case 'done':
       refreshCtx(tab);
+      if (viaClaude(llmForTab(tab).provider)) refreshUsage();
       clearThinking(tab);
       clearPending(tab);
       clearQueued(tab);
@@ -2874,7 +3168,12 @@ function clearQueued(tab) {
 function showPermit(e) {
   if (e.questions) return showQuestion(e);
   let body;
-  if (e.diff && e.diff.length) {
+  const opening = e.tool === 'open_session';
+  if (opening) {
+    const o = sessionArgs(e.args);
+    const where = [o.title, o.folder].filter(Boolean).map(esc).join(' · ');
+    body = (where ? `<div class="pwhy">${where}</div>` : '') + `<pre>${esc(o.message)}</pre>`;
+  } else if (e.diff && e.diff.length) {
     body = renderDiff(e.diff);
   } else {
     let args = e.args || '';
@@ -2887,12 +3186,12 @@ function showPermit(e) {
   const host = $('permitHost');
   host.innerHTML = `
     <div class="permit"><div class="card">
-      <div class="ptitle"><span class="dot"></span> Approve <b>&nbsp;${esc(e.tool)}</b>?</div>
-      <div class="pwhy">${esc(e.reason || 'This action needs your approval')}${e.risk ? ' · risk: ' + esc(e.risk) : ''}</div>
+      <div class="ptitle"><span class="dot"></span> ${opening ? 'Open a new session?' : `Approve <b>&nbsp;${esc(e.tool)}</b>?`}</div>
+      ${opening ? '' : `<div class="pwhy">${esc(e.reason || 'This action needs your approval')}${e.risk ? ' · risk: ' + esc(e.risk) : ''}</div>`}
       ${body}
       <div class="prow">
-        <button class="btn primary" data-i="0">Allow once</button>
-        <button class="btn ghost" data-i="1">Allow for session</button>
+        <button class="btn primary" data-i="0">${opening ? 'Open' : 'Allow once'}</button>
+        ${opening ? '' : '<button class="btn ghost" data-i="1">Allow for session</button>'}
         ${e.outside ? '<button class="btn ghost" data-i="3">Allow all outside reads (session)</button>' : ''}
         <button class="btn danger" data-i="2">Deny</button>
       </div>
@@ -3174,17 +3473,10 @@ if (stopBtnEl) stopBtnEl.onclick = () => {
   const t = activeTab();
   if (t) api('/cancel', { session_id: t.sessionId });
 };
-input.addEventListener('input', () => { const t = activeTab(); if (t) t.draft = input.value; autosize(); updateGhost(); });
-input.addEventListener('scroll', positionGhost);
+input.addEventListener('input', () => { const t = activeTab(); if (t) t.draft = input.value; autosize(); });
 input.addEventListener('focus', () => composerBox.classList.add('focus'));
 input.addEventListener('blur', () => composerBox.classList.remove('focus'));
 input.addEventListener('keydown', (ev) => {
-  if (ghostVisible) {
-    if (ev.key === 'Tab' || (ev.key === 'ArrowRight' && input.selectionStart === input.value.length)) {
-      ev.preventDefault(); acceptGhost(); return;
-    }
-    if (ev.key === 'Escape') { ev.preventDefault(); clearGhost(); return; }
-  }
   if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey) && !ev.isComposing) { ev.preventDefault(); sendAllNow(); return; }
   if (ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); send(); }
 });
@@ -3200,8 +3492,6 @@ async function sendAllNow() {
   const first = t.turns.find((x) => x.kind === 'user' && x.pending && !x.sending);
   if (first) await sendQueuedNow(t, first);
 }
-input.addEventListener('click', updateGhost);
-input.addEventListener('keyup', (ev) => { if (ev.key.startsWith('Arrow') || ev.key === 'End' || ev.key === 'Home') updateGhost(); });
 
 // ---------- image attachments ----------
 // Pasted, dropped or picked images wait in a per-tab tray above the textarea
@@ -3360,6 +3650,13 @@ async function send() {
   const text = input.value.trim();
   const images = (t && t.attachments) || [];
   if ((!text && !images.length) || !t) return;
+  if (text === '/prune' && !images.length && t.sessionId) {
+    input.value = '';
+    t.draft = '';
+    autosize();
+    pruneNow(t);
+    return;
+  }
   if (!t.root) {
     // New-tab page: start a fresh session in the latest project, then send.
     const root = latestRoot();
@@ -3370,7 +3667,6 @@ async function send() {
     t.attachments = [];
     renderAttachments();
     autosize();
-    clearGhost();
     try { await openSession(t, root); } finally { t.opening = false; }
     if (!t.sessionId) {
       // Session failed to open; give the text back so it isn't lost.
@@ -3384,7 +3680,6 @@ async function send() {
     t.attachments = [];
     renderAttachments();
     autosize();
-    clearGhost();
   }
   await submit(t, text, images);
 }
@@ -3459,7 +3754,6 @@ async function editQueued(tab, turn) {
     tab.attachments = [...images, ...(tab.attachments || [])];
     renderAttachments();
     autosize();
-    clearGhost();
     rerender();
     input.focus();
     input.setSelectionRange(text.length, text.length);
@@ -3491,93 +3785,6 @@ async function sendQueuedNow(tab, turn) {
   }
 }
 
-// ---------- ghost completion ----------
-let ghostVisible = false, ghostSuggestion = '', ghostPrefix = '', ghostStart = -1;
-function currentWord() {
-  const pos = input.selectionStart;
-  const before = input.value.slice(0, pos);
-  const m = before.match(/[A-Za-z_][A-Za-z0-9_]*$/);
-  if (!m) return null;
-  return { prefix: m[0], start: pos - m[0].length };
-}
-function bestSuggestion(prefix) {
-  const low = prefix.toLowerCase();
-  let best = '';
-  for (const w of state.words) {
-    if (w.length <= prefix.length) continue;
-    if (w.toLowerCase().startsWith(low)) { if (!best || w.length < best.length) best = w; }
-  }
-  return best;
-}
-function updateGhost() {
-  clearGhost();
-  if (input.disabled || input.selectionStart !== input.selectionEnd) return;
-  const cw = currentWord();
-  if (!cw || cw.prefix.length < 2) return;
-  const s = bestSuggestion(cw.prefix);
-  if (!s) return;
-  ghostPrefix = cw.prefix; ghostStart = cw.start; ghostSuggestion = s;
-  ghostVisible = true;
-  renderGhost();
-}
-function renderGhost() {
-  let g = $('ghost');
-  if (!g) { g = document.createElement('span'); g.id = 'ghost'; g.className = 'ghost-text'; composerBox.appendChild(g); }
-  g.textContent = ghostSuggestion.slice(ghostPrefix.length);
-  positionGhost();
-}
-function positionGhost() {
-  const g = $('ghost');
-  if (!g || !ghostVisible) return;
-  const pos = caretCoords(input, ghostStart + ghostPrefix.length);
-  const ir = input.getBoundingClientRect();
-  const br = composerBox.getBoundingClientRect();
-  g.style.left = (ir.left - br.left + pos.left - input.scrollLeft) + 'px';
-  g.style.top = (ir.top - br.top + pos.top - input.scrollTop) + 'px';
-}
-function caretCoords(ta, index) {
-  const cs = getComputedStyle(ta);
-  const mirror = document.createElement('div');
-  for (const p of ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingLeft', 'paddingRight', 'paddingBottom', 'borderTopWidth', 'borderLeftWidth', 'boxSizing', 'width', 'whiteSpace', 'wordWrap', 'overflowWrap']) {
-    mirror.style[p] = cs[p];
-  }
-  mirror.style.position = 'absolute';
-  mirror.style.visibility = 'hidden';
-  mirror.style.whiteSpace = 'pre-wrap';
-  mirror.style.wordWrap = 'break-word';
-  mirror.style.top = '0'; mirror.style.left = '0';
-  mirror.style.height = 'auto';
-  mirror.textContent = ta.value.slice(0, index);
-  const marker = document.createElement('span');
-  marker.textContent = '\u200b';
-  mirror.appendChild(marker);
-  document.body.appendChild(mirror);
-  // The inline marker's offsetTop is the font box top (vertically centered in the
-  // line box), which sits a few px below the textarea's first line. Derive the
-  // line-box top from the line index and line-height instead.
-  const lh = parseFloat(cs.lineHeight) || 21;
-  const line = (ta.value.slice(0, index).match(/\n/g) || []).length;
-  const out = { left: marker.offsetLeft, top: line * lh };
-  document.body.removeChild(mirror);
-  return out;
-}
-function acceptGhost() {
-  if (!ghostVisible) return;
-  const end = ghostStart + ghostPrefix.length;
-  input.value = input.value.slice(0, ghostStart) + ghostSuggestion + input.value.slice(end);
-  const caret = ghostStart + ghostSuggestion.length;
-  input.setSelectionRange(caret, caret);
-  const t = activeTab(); if (t) t.draft = input.value;
-  autosize();
-  clearGhost();
-  updateGhost();
-}
-function clearGhost() {
-  ghostVisible = false;
-  const g = $('ghost');
-  if (g) g.remove();
-}
-
 // ---------- session / settings ----------
 async function openSession(tab, root) {
   tab.root = root;
@@ -3589,6 +3796,7 @@ async function openSession(tab, root) {
     const r = await api('/session', { root, mode: tabMode(tab) });
     const j = await r.json();
     if (r.status >= 300) throw new Error(j.error || r.status);
+    if (!state.tabs.includes(tab)) { api('/close', { session_id: j.id }); return; } // closed while opening
     tab.sessionId = j.id;
     tab.permMode = j.mode || 'default';
     tab.llm = llmCamel(j.llm) || tab.llm;
@@ -3599,7 +3807,6 @@ async function openSession(tab, root) {
     tab.turns.push({ kind: 'system', text: 'session · ' + root });
     renderTabs();
     if (tab.id === state.activeId) { rerender(true); focusInput(); }
-    loadWords(tab);
     loadBridge();
   } catch (e) {
     tab.turns.push({ kind: 'error', text: 'session: ' + (e.message || e) });
@@ -3608,14 +3815,27 @@ async function openSession(tab, root) {
     if (tab.id === state.activeId) rerender(true);
   }
 }
-async function loadWords(tab) {
-  try {
-    const r = await apiGet('/completion?session_id=' + encodeURIComponent(tab.sessionId || ''));
-    const j = await r.json();
-    if (j.words) state.words = j.words;
-  } catch (_) {}
+// resumeInBackground adds a session to the sidebar and loads it there, without
+// touching the chat pane.
+function resumeInBackground(s) {
+  const t = makeTab();
+  t.root = s.root || '';
+  t.title = s.title || basename(t.root) || 'Session';
+  t.activeAt = Date.parse(s.last_active) || 0;
+  state.tabs.push(t);
+  return resumeTab(t, s.id);
 }
-
+// sessionOpened adds the session an agent just opened and started.
+async function sessionOpened(e) {
+  if (tabBySession(e.session_id)) return;
+  const t = await resumeInBackground({ id: e.session_id, root: e.root, title: e.title, last_active: new Date().toISOString() });
+  // Its first turn may not have put the message in the transcript yet.
+  if (!e.text || t.sessionId !== e.session_id || t.turns.some((x) => x.kind === 'user')) return;
+  const at = t.turns.findIndex((x) => x.kind !== 'system');
+  t.turns.splice(at < 0 ? t.turns.length : at, 0, { kind: 'user', text: e.text });
+  if (t.busy && at < 0) addThinking(t);
+  if (t.id === state.activeId) rerender();
+}
 // resumeTab restores a persisted session's transcript into a fresh tab and
 // returns the tab that now shows the session (callers should select that one).
 // If another tab already has the session, that tab is returned and the blank
@@ -3638,16 +3858,20 @@ async function resumeTab(tab, sessionId) {
     const r = await api('/resume', { id: sessionId });
     const j = await r.json();
     if (r.status >= 300) throw new Error(j.error || r.status);
+    if (!state.tabs.includes(tab)) { // closed while resuming
+      if (!state.tabs.some((x) => x.sessionId === sessionId || x.resuming === sessionId)) api('/close', { session_id: j.id });
+      return activeTab() || tab;
+    }
     tab.sessionId = j.id;
     tab.permMode = j.mode || 'default';
     tab.llm = llmCamel(j.llm) || null;
     tab.root = j.root || '';
     tab.projectId = j.project_id || '';
     tab.title = j.title || basename(tab.root) || 'Session';
+    tab.activeAt = Date.parse(j.last_active) || Date.now();
     tab.turns = [];
     tab.todos = j.todos || [];
-    touchRoot(tab);
-    input.disabled = false;
+    if (tab.id === state.activeId) { touchRoot(tab); input.disabled = false; }
     tab.turns.push({ kind: 'system', text: 'resumed · ' + tab.root });
     // Audit entries restore each call's judge verdict, matched by call_id.
     const auditByCall = new Map();
@@ -3724,10 +3948,9 @@ async function resumeTab(tab, sessionId) {
     }
     renderTabs();
     if (tab.id === state.activeId) { syncPermit(); rerender(true); }
-    loadWords(tab);
     // Restore the orchestrator board so the command bridge reappears after a
     // reload rather than waiting for the next subagent event.
-    loadBridge();
+    if (tab.id === state.activeId) loadBridge();
   } catch (e) {
     tab.resuming = null;
     tab.turns.push({ kind: 'error', text: 'resume: ' + (e.message || e) });
@@ -4094,19 +4317,71 @@ async function openSwitcher() {
 // Aliases kept for the existing start-page / header bindings.
 function openBrowser() { return openLibrary('recent'); }
 
+// openSettings edits the process-wide credentials and the local endpoint.
 function openSettings() {
   const s = state.settings;
+  const tab = activeTab();
+  const cur = llmForTab(tab);
+  const host = $('permitHost');
+  host.innerHTML = `
+    <div class="permit"><div class="card settings">
+      <div class="ptitle">Settings</div>
+      <div class="sform">
+        <label class="sfield">OpenRouter API key
+          <input id="sKey" type="password" value="${esc(s.apiKey || '')}" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="sfield">Claude token
+          <input id="sTok" type="password" value="${esc(s.claudeToken || '')}" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="sfield">Local endpoint
+          <input id="sUrl" value="${esc(cur.localBaseUrl || '')}" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="sfield">Reasoning switch
+          <input id="sReason" value="${esc(cur.localReason || '')}" spellcheck="false" autocomplete="off"
+                 placeholder="e.g. /no_think" />
+        </label>
+      </div>
+      <div class="prow">
+        <button class="btn primary" id="sSave">Save</button>
+        <button class="btn ghost" id="sClose">Close</button>
+      </div>
+    </div></div>`;
+  $('sClose').onclick = () => { syncPermit(); focusInput(); };
+  $('sSave').onclick = async () => {
+    const apiKey = $('sKey').value.trim();
+    const claudeToken = $('sTok').value.trim();
+    state.settings.apiKey = apiKey;
+    state.settings.claudeToken = claudeToken;
+    const local = {
+      localBaseUrl: $('sUrl').value.trim() || DEFAULT_SETTINGS.localBaseUrl,
+      // Trimmed but allowed to be empty: clearing the switch leaves the model's
+      // own reasoning behaviour alone.
+      localReason: $('sReason').value.trim(),
+    };
+    Object.assign(state.settings, local);
+    const llm = Object.assign({}, cur, local);
+    if (tab) tab.llm = Object.assign({}, llm);
+    const body = Object.assign({ api_key: apiKey, claude_token: claudeToken }, llmPayload(llm));
+    if (tab && tab.sessionId) body.session_id = tab.sessionId;
+    await api('/config', body);
+    host.innerHTML = '';
+    updateComposer();
+    if (!state.tabs.some((t) => t.root)) nativePickFolder();
+    else focusInput();
+  };
+  setTimeout(() => $(viaClaude(cur.provider) ? 'sTok' : cur.provider === 'local' ? 'sUrl' : 'sKey').focus(), 30);
+}
+
+// openModelPicker chooses the provider and its chat/judge models for the
+// active session (or the next new one).
+function openModelPicker() {
   const tab = activeTab();
   const hasSession = !!(tab && tab.sessionId);
   const cur = llmForTab(tab);
   const host = $('permitHost');
-  const note = hasSession
-    ? 'Models apply to this session only.'
-    : 'Models apply to your next new session.';
   host.innerHTML = `
     <div class="permit"><div class="card settings">
-      <div class="ptitle">Settings</div>
-      <div class="pwhy">${esc(note)}</div>
+      <div class="ptitle">Model</div>
       <div class="sform">
         <label class="sfield">Provider
           <select id="sProvider">
@@ -4116,37 +4391,14 @@ function openSettings() {
             <option value="local">Local (Ollama)</option>
           </select>
         </label>
-        <label class="sfield" id="sKeyRow">OpenRouter API key
-          <input id="sKey" type="password" value="${esc(s.apiKey || '')}" spellcheck="false" autocomplete="off" />
-        </label>
-        <label class="sfield" id="sTokRow">Claude token
-          <input id="sTok" type="password" value="${esc(s.claudeToken || '')}" spellcheck="false" autocomplete="off" />
-        </label>
-        <label class="sfield" id="sUrlRow">Local endpoint
-          <input id="sUrl" value="${esc(cur.localBaseUrl || '')}" spellcheck="false" autocomplete="off" />
-        </label>
-        <label class="sfield" id="sReasonRow">Reasoning switch
-          <input id="sReason" value="${esc(cur.localReason || '')}" spellcheck="false" autocomplete="off"
-                 placeholder="e.g. /no_think" />
-        </label>
         <div class="sfield">Chat model<div class="combo" id="sChat"></div></div>
         <div class="sfield">Judge model<div class="combo" id="sJudge"></div></div>
-        <label class="sfield">Appearance
-          <select id="sTheme">
-            <option value="system">System</option>
-            <option value="light">Light</option>
-            <option value="dark">Dark</option>
-          </select>
-        </label>
       </div>
       <div class="prow">
         <button class="btn primary" id="sSave">Save</button>
         <button class="btn ghost" id="sClose">Close</button>
       </div>
     </div></div>`;
-  const themeSel = $('sTheme');
-  themeSel.value = s.theme || 'system';
-  themeSel.onchange = () => applyTheme(themeSel.value);
 
   // Each provider keeps its own model pair; switching swaps the pickers.
   const models = {
@@ -4159,62 +4411,43 @@ function openSettings() {
   const mk = (p) => (p === 'loc' ? 'claude' : p);
   let prov = provSel.value;
   let chatPick, judgePick;
+  const keep = () => {
+    models[mk(prov)] = { chat: chatPick.value().trim() || models[mk(prov)].chat, judge: judgePick.value().trim() || models[mk(prov)].judge };
+  };
   const showProvider = () => {
-    $('sKeyRow').hidden = prov !== 'openrouter' && prov !== 'loc';
-    $('sTokRow').hidden = !viaClaude(prov);
-    $('sUrlRow').hidden = prov !== 'local';
-    $('sReasonRow').hidden = prov !== 'local';
     chatPick = modelPicker($('sChat'), models[mk(prov)].chat);
     judgePick = modelPicker($('sJudge'), models[mk(prov)].judge);
     loadModels(prov, () => { chatPick.refresh(); judgePick.refresh(); });
   };
-  provSel.onchange = () => {
-    models[mk(prov)] = { chat: chatPick.value().trim() || models[mk(prov)].chat, judge: judgePick.value().trim() || models[mk(prov)].judge };
-    prov = provSel.value;
-    showProvider();
-  };
+  provSel.onchange = () => { keep(); prov = provSel.value; showProvider(); };
   showProvider();
 
-  $('sClose').onclick = () => { applyTheme(state.settings.theme); syncPermit(); focusInput(); };
+  $('sClose').onclick = () => { syncPermit(); focusInput(); };
   $('sSave').onclick = async () => {
-    models[mk(prov)] = { chat: chatPick.value().trim() || models[mk(prov)].chat, judge: judgePick.value().trim() || models[mk(prov)].judge };
+    keep();
     // The model wiring this session should use from now on.
-    const llm = {
+    const llm = Object.assign({}, cur, {
       provider: prov,
       chatModel: models.openrouter.chat,
       judgeModel: models.openrouter.judge,
       claudeChatModel: models.claude.chat,
       claudeJudgeModel: models.claude.judge,
-      localBaseUrl: $('sUrl').value.trim() || DEFAULT_SETTINGS.localBaseUrl,
       localChatModel: models.local.chat,
       localJudgeModel: models.local.judge,
-      // Trimmed but allowed to be empty: clearing the switch leaves the model's
-      // own reasoning behaviour alone.
-      localReason: $('sReason').value.trim(),
       nitro: !!cur.nitro,
-    };
-    // Credentials and theme stay process-wide; models belong to the session.
-    const apiKey = $('sKey').value.trim();
-    const claudeToken = $('sTok').value.trim();
-    state.settings.apiKey = apiKey;
-    state.settings.claudeToken = claudeToken;
-    state.settings.theme = themeSel.value;
-    applyTheme(state.settings.theme);
+    });
     // The template a fresh tab starts from is the latest choice set anywhere.
     Object.assign(state.settings, llm);
     if (tab) tab.llm = Object.assign({}, llm);
-    const body = Object.assign(
-      { api_key: apiKey, claude_token: claudeToken, theme: state.settings.theme },
-      llmPayload(llm),
-    );
+    const body = llmPayload(llm);
     if (hasSession) body.session_id = tab.sessionId;
     await api('/config', body);
     host.innerHTML = '';
     updateComposer();
-    if (!state.tabs.some((t) => t.root)) nativePickFolder();
+    if (!hasCredential()) openSettings();
     else focusInput();
   };
-  setTimeout(() => $(viaClaude(prov) ? 'sTok' : prov === 'local' ? 'sUrl' : 'sKey').focus(), 30);
+  setTimeout(() => provSel.focus(), 30);
 }
 
 // loadModels fetches a provider's catalogue (cached until the provider
@@ -4324,21 +4557,22 @@ function modelPicker(container, initial) {
 // ---------- window drag ----------
 document.addEventListener('mousedown', (ev) => {
   if (ev.button !== 0) return;
-  if (ev.target.closest('button, input, textarea, .tab, .chip, a, summary, .tool')) return;
-  const bar = ev.target.closest('.tabbar, .header');
+  if (ev.target.closest('button, input, textarea, .tab, .chip, a, summary, .tool, .side-jobs, .b-resizer')) return;
+  const bar = ev.target.closest('.side, .header');
   if (!bar) return;
   const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.blocks;
   if (h) h.postMessage({ cmd: 'drag' });
 });
 
 $('folderBtn').onclick = nativePickFolder;
-$('settingsBtn').onclick = () => openLibrary('projects');
-{
-  const tb = $('tickerBtn');
-  tb.classList.toggle('on', tickerOn);
-  tb.textContent = tickerOn ? 'Ticker: on' : 'Ticker: off';
-  tb.onclick = () => setTicker(!tickerOn);
-}
+$('settingsBtn').onclick = openSettings;
+$('themeSwitch').querySelectorAll('button').forEach((b) => {
+  b.onclick = () => {
+    applyTheme(b.dataset.themePref);
+    api('/config', { theme: b.dataset.themePref }).catch(() => {});
+  };
+});
+applyTheme(state.settings.theme);
 $('sessionsBtn').onclick = () => openLibrary('recent');
 
 // Header mode switch: Chat ⇄ Orchestrator. ⌘⇧O toggles it too.
@@ -4352,7 +4586,7 @@ if (opClose) opClose.onclick = closeOperatorView;
 const opView = $('opView');
 if (opView) opView.onclick = (e) => { if (e.target === opView) closeOperatorView(); };
 // Esc peels back one layer at a time: anything that already handled it (permit
-// prompt, ghost suggestion, switcher, rename field, lightbox) calls
+// prompt, switcher, rename field, lightbox) calls
 // preventDefault; then open overlays/menus close; only after that does Esc
 // cancel the active tab's running turn.
 document.addEventListener('keydown', (e) => {
@@ -4377,7 +4611,8 @@ document.addEventListener('keydown', (e) => {
   }
 });
 $('newTab').onclick = () => newTab();
-$('modelChip').onclick = openSettings;
+try { state.tabSort = localStorage.getItem('blocks.tabsort') === 'name' ? 'name' : 'active'; } catch (_) { state.tabSort = 'active'; }
+$('modelChip').onclick = openModelPicker;
 
 // Normal / Nitro routing toggle for the chat model. Nitro asks OpenRouter to
 // sort providers by throughput. It belongs to the active session: the toggle
@@ -4512,8 +4747,9 @@ function toggleModeMenu(anchor) {
 $('modeChip').onclick = (e) => { e.stopPropagation(); toggleModeMenu($('modeChip')); };
 initJobsUI();
 initCtxUI();
+initUsageUI();
 
-// Cmd/Ctrl+P quick session switcher; Cmd/Ctrl+K opens the library too.
+// Cmd/Ctrl+P or Cmd/Ctrl+K: global search (tabs, sessions, chat content, projects).
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Tab' && e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey &&
       (document.activeElement === input || document.activeElement === document.body)) {
@@ -4521,7 +4757,7 @@ document.addEventListener('keydown', (e) => {
     cycleMode(1);
     return;
   }
-  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'p') {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && ['p', 'k'].includes(e.key.toLowerCase())) {
     e.preventDefault();
     openSwitcher();
     return;
@@ -4579,22 +4815,26 @@ window.blocksHotkey = (cmd) => {
     applyTheme(state.settings.theme);
   } catch (_) {}
 
+  // Open sessions, newest activity first.
   let open = [];
   try {
     const r = await apiGet('/sessions');
     const j = await r.json();
-    open = j.open || [];
+    const metas = new Map((j.sessions || []).map((s) => [s.id, s]));
+    const at = (s) => Date.parse(s.last_active) || 0;
+    open = (j.open || []).map((id) => metas.get(id) || { id }).sort((a, b) => at(b) - at(a));
   } catch (_) {}
 
+  // Only the newest session is shown. The others load behind it, so the chat
+  // pane is drawn once.
   if (open.length) {
-    for (const sid of open) {
-      const t = await resumeTab(newTab(), sid);
-      selectTab(t.id);
-    }
+    const t = await resumeInBackground(open[0]);
+    if (!activeTab()) selectTab(t.id);
   } else {
     newTab();
   }
   updateComposer();
   if (!hasCredential()) openSettings();
   focusInput();
+  for (const s of open.slice(1)) await resumeInBackground(s);
 })();

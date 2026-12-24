@@ -48,6 +48,9 @@ type JudgeRequest struct {
 	// that reason alone.
 	ReadOutsideGranted bool   `json:"read_outside_granted,omitempty"`
 	ReadOutsideScope   string `json:"read_outside_scope,omitempty"`
+	// Asked, when set, replaces the question: did the user ask for this new
+	// session (see asked.go)?
+	Asked *AskedRequest `json:"-"`
 }
 
 type Governor struct {
@@ -160,6 +163,11 @@ func (g *Governor) Evaluate(ctx context.Context, sess *session.Session, call ses
 		return Decision{Verdict: Allow, Layer: "memory", Reason: "approved earlier in this session"}
 	}
 
+	// A new session is judged by whether the user asked for it.
+	if call.Function.Name == tools.OpenSessionName {
+		return g.openSession(ctx, sess, call.Function.Arguments)
+	}
+
 	// Session capability: the user allowed reading outside the project root for
 	// the rest of this session. Applies to read-only tools only.
 	if sess != nil && isReadTool(call.Function.Name) && !g.allInsideRootOrNoPath(args) &&
@@ -224,6 +232,11 @@ func (g *Governor) Evaluate(ctx context.Context, sess *session.Session, call ses
 // modePolicy applies the selected permission mode. It returns decided=false
 // when the mode does not settle the call and the normal layers should run.
 func (g *Governor) modePolicy(tool string, args map[string]any) (Decision, bool) {
+	// Only YOLO opens a session the user didn't ask for. Plan mode needs no
+	// refusal: the new session is in plan mode too.
+	if tool == tools.OpenSessionName && g.Mode != ModeBypass {
+		return Decision{}, false
+	}
 	switch g.Mode {
 	case ModeBypass:
 		return Decision{Verdict: Allow, Layer: "mode", Reason: "YOLO mode is on"}, true
@@ -232,7 +245,7 @@ func (g *Governor) modePolicy(tool string, args map[string]any) (Decision, bool)
 	case ModePlan:
 		// Plan mode is read-only: reads and metadata pass, mutations are
 		// refused with a nudge to switch modes.
-		if tool == "read" || tool == "glob" || tool == "grep" || tool == "todo" || tool == "ask_user" {
+		if tool == "read" || tool == "glob" || tool == "grep" || tool == "todo" || tool == "ask_user" || tool == "recall" {
 			return Decision{}, false
 		}
 		// Looking at background jobs is read-only; killing one is not.
@@ -282,6 +295,9 @@ func (g *Governor) policy(tool string, args map[string]any) (Decision, bool) {
 	case "todo":
 		// Session task-list metadata: touches nothing on disk or the machine.
 		return Decision{Verdict: Allow, Layer: "policy", Reason: "task list metadata"}, true
+	case "recall":
+		// Returns a pruned message of this same conversation.
+		return Decision{Verdict: Allow, Layer: "policy", Reason: "message of this session"}, true
 	case "ask_user":
 		// Asking the user a question touches nothing; the user is the gate.
 		return Decision{Verdict: Allow, Layer: "policy", Reason: "question for the user"}, true

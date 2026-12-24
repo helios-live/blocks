@@ -87,6 +87,17 @@ func (t *SubagentTool) Stop(id string) {
 	}
 }
 
+// StopAll cancels every background worker (the session is closing).
+func (t *SubagentTool) StopAll() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, job := range t.jobs {
+		if job.cancel != nil {
+			job.cancel()
+		}
+	}
+}
+
 const (
 	defaultWorkerTimeout = 15 * time.Minute
 	defaultWaitSeconds   = 60

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/helios-live/blocks/core/internal/provider"
 	"github.com/helios-live/blocks/core/internal/session"
 	"github.com/helios-live/blocks/core/internal/tools"
 )
@@ -32,7 +31,9 @@ type ContextItem struct {
 	Detail string `json:"detail,omitempty"`
 	Tokens int    `json:"tokens"`
 	// Exact is set when Tokens came from the API's token count, not an estimate.
-	Exact  bool `json:"exact,omitempty"`
+	Exact bool `json:"exact,omitempty"`
+	// Pruned is set on a message whose content or call was replaced by a note.
+	Pruned bool `json:"pruned,omitempty"`
 	images int
 	// Content is the exact text sent to the model. The list endpoint leaves it
 	// out (it can be large); GET /context?item=<id> returns it.
@@ -76,6 +77,10 @@ func (a *Agent) ContextReport(sess *session.Session, backend string) (ContextRep
 	_, model, _ := a.cfg()
 	cc := a.Claude()
 	rep := ContextReport{Backend: backend, Model: model, Measured: int(a.lastPrompt.Load())}
+	if rep.Measured == 0 && cc != nil {
+		sid, _ := sess.Claude()
+		rep.Measured = transcriptContext(sid)
+	}
 
 	// System prompt, split into the blocks it is assembled from (RunPrompt).
 	sys := ContextSection{Key: "system", Label: "System prompt"}
@@ -91,10 +96,7 @@ func (a *Agent) ContextReport(sess *session.Session, backend string) (ContextRep
 		sys.Items = append(sys.Items,
 			ContextItem{ID: "system:loc", Label: "loc prompt", Content: p},
 			ContextItem{ID: "system:status", Label: "Status-block guide", Content: statusGuide})
-		js := tools.JSTool{}
-		schemas = []provider.ToolSchema{{Type: "function", Function: provider.FunctionDef{
-			Name: js.Name(), Description: js.Description(), Parameters: js.Schema(),
-		}}}
+		schemas = a.locSchemas(tools.JSTool{Marks: a.marks()})
 		toolLabel = "MCP tools"
 	default:
 		base := a.System
@@ -206,8 +208,13 @@ func messageItem(i int, m session.Message) ContextItem {
 			label = "assistant · " + strings.Join(names, ", ")
 		}
 	}
+	if m.Pruned != "" {
+		label = "pruned · " + label
+	}
+	pruned := m.Pruned != ""
 	b.WriteString(m.Content)
 	for _, c := range m.ToolCalls {
+		pruned = pruned || c.Function.Arguments == session.PrunedArgs
 		if b.Len() > 0 {
 			b.WriteString("\n\n")
 		}
@@ -223,7 +230,7 @@ func messageItem(i int, m session.Message) ContextItem {
 	}
 	return ContextItem{
 		ID: fmt.Sprintf("msg:%d", i), Label: label,
-		Detail: firstLine(m.Content), Tokens: tokens, Content: b.String(), images: len(m.Images),
+		Detail: firstLine(m.Content), Tokens: tokens, Content: b.String(), Pruned: pruned, images: len(m.Images),
 	}
 }
 

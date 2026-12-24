@@ -75,11 +75,16 @@ persistent JavaScript tool instead of blocks' tool set. Worth knowing:
 - **Binary.** `tools.LocBin` looks for `$BLOCKS_LOC_BIN`, then `loc` on `PATH`,
   then `~/.local/bin`, `/opt/homebrew/bin` and `/usr/local/bin` — an app opened
   from Finder has a bare `PATH`, so don't drop the fallbacks.
-- **One engine per root.** `tools.JSTool` keeps one long-lived `loc -engine`
-  process per project root and talks JSON lines to it, so variables survive
-  between calls and turns. Scripts run one at a time; a cancelled turn or a
-  broken pipe kills the process and the next call starts a fresh one. Its
-  `store` lives in `<root>/.dream/store.json`.
+- **One engine per session.** `tools.JSTool` keeps one long-lived `loc -engine`
+  process per session (subagents get their own) and talks JSON lines to it, so
+  variables survive between calls and turns, and a long script holds up only its
+  own session. A cancelled turn or a broken pipe kills the process and the next
+  call starts a fresh one; cancelling a call that is still waiting its turn does
+  not. Only sessions on the tab bar may have an engine:
+  `register` opens one's right to it (`tools.OpenJS`), and closing the tab
+  (`sessionState.shutdown`) ends its engine, subagents and background jobs. The `store` in `<root>/.dream/store.json` is shared by the project's
+  engines, so loc must lock and reread it (a loc built before 2026-12-22 loses
+  other sessions' values).
 - **Prompt.** When `cc.Loc` is set, `runClaude` offers only `js` and takes the
   system prompt from `loc -prompt -root <root>`.
 - **finish.** A script that calls `finish(answer)` returns output starting with
@@ -97,6 +102,45 @@ Environment overrides (all optional; a saved setting always wins):
 `BLOCKS_LOCAL_JUDGE_MODEL`, `BLOCKS_LOCAL_REASON`, `BLOCKS_LOC_BIN`, plus the existing
 `BLOCKS_ROOT`, `BLOCKS_BASE_URL`, `BLOCKS_MODEL`, `BLOCKS_STRICT` and
 `OPENROUTER_API_KEY`.
+
+## Saving a running turn
+
+A session is saved throughout a turn, not only at its end. `autosave`
+(`server/autosave.go`) mirrors the turn's events into `Session.Draft` (streamed
+text, running calls and their output), saves after each step and every 2 s while
+text streams, and `Server.Flush` saves once more on SIGTERM (Cmd+Q). Appending an
+assistant message clears the draft it replaces. On resume, or after a stop or
+error, `Session.Settle` folds the draft into ordinary messages and gives every
+unanswered tool call a result; the turn is not continued by itself.
+
+## Pruning
+
+Pruning drops old messages from what the model is sent, not from the session.
+`Message.Pruned` holds the note sent instead; `SnapshotForModel` swaps it in, and
+the `recall` tool (listed only once something is pruned) returns the original.
+
+- **On loc**, the model marks what it is done with. Each js result ends with
+  `[message_id: N]`, and the js tool's `message_ids` names the used-up ones.
+  `Agent.maybePrune` drops them all together before a message is sent, when the
+  chat's prompt cache has expired (`cacheLife`, an hour since its last model
+  call) or the context is past 80% of the window (`pruneAt`). Never mid-turn:
+  each prune costs the cache from that point on. `editClaude` edits Claude Code's
+  saved copy of the conversation; if it can't, the pruned transcript is replayed
+  into a new one.
+- **By hand:** `/prune` or `POST /prune` asks the session's model what to drop in
+  a separate call (`pickPruned`). It works on every provider, and is the only way
+  to prune on the ones other than loc.
+- **Off limits:** everything the user wrote and, unless the model marked it
+  itself, the last two turns.
+- **In the chat:** a `pruning` event starts a spinning line and `pruned` settles it
+  (count and tokens freed, or `text` when it failed). A prune that finds
+  nothing removes the line. The line is not saved with the session.
+- **Measuring:** `blocksd run -window N -root DIR -out DIR prompts.json` plays a
+  list of prompts in a session of its own and writes what each turn used, pruned
+  and recalled to `turns.jsonl`. It uses the saved provider and model; calls that
+  need approval are refused.
+- **Claude Code** keeps its own copy of the conversation, so a picked prune clears
+  `ClaudeSessionID` and the next turn replays the pruned transcript into a new one.
 
 ## Global instructions
 

@@ -62,12 +62,11 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 	// the answer is shown at once and Claude's turn just closes ("ok").
 	schemas := a.toolSchemas()
 	note := claudeToolNote
+	marks := a.marks()
 	if cc.Loc {
-		js := tools.JSTool{}
+		js := tools.JSTool{Marks: marks}
 		a.Tools.Add(js)
-		schemas = []provider.ToolSchema{{Type: "function", Function: provider.FunctionDef{
-			Name: js.Name(), Description: js.Description(), Parameters: js.Schema(),
-		}}}
+		schemas = a.locSchemas(js)
 		p, err := tools.LocPrompt(a.Root())
 		if err != nil {
 			emit(Event{Type: "error", Text: err.Error()})
@@ -95,6 +94,9 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 			Type:     "function",
 			Function: session.ToolCallFunc{Name: name, Arguments: args},
 		}
+		if marks {
+			sess.MarkRefs(markedIDs(args))
+		}
 		var res tools.Result
 		if a.interjected() {
 			res = a.skipTool(call, emit)
@@ -114,6 +116,9 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 		if a.takeInterject() {
 			out += a.interjectNote(emit)
 		}
+		if marks {
+			out = sess.TagResult(out)
+		}
 		return out, res.Error
 	})
 	defer closeTools()
@@ -128,8 +133,9 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 		finMu.Lock()
 		final = nil
 		finMu.Unlock()
+		a.maybePrune(ctx, sess, emit)
 		resumeID, upTo := sess.Claude()
-		before := sess.Snapshot()
+		before := sess.SnapshotForModel()
 		if upTo > len(before) {
 			upTo = len(before)
 		}
@@ -142,8 +148,9 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 			images = append(images, p.Images...)
 		}
 		prompt := strings.Join(texts, "\n\n")
-		if gap := replay(before[upTo:]); gap != "" {
+		if gap, old := replay(before[upTo:]); gap != "" {
 			prompt = gap + "\n\n" + prompt
+			images = append(old, images...)
 		}
 		sysPrint := systemPrint(system + note)
 		if upd := systemUpdate(resumeID, sess.ClaudeSystemPrint(), system+note); upd != "" {
@@ -212,10 +219,30 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 				flush()
 				pending = &session.Message{Role: session.RoleAssistant, Content: e.Text, Reasoning: e.Thinking, ToolCalls: e.ToolCalls}
 				pendingID = e.MessageID
+			case "usage":
+				sess.TouchCache()
+				emit(Event{Type: "usage", TokIn: e.In, TokOut: e.Out, TokRead: e.CacheRead, TokWrite: e.CacheWrite})
+			case "result":
+				cost := e.Cost
+				if resumeID != "" {
+					cost = 0 // the total includes turns this agent did not see
+					if resumeID == a.costSID {
+						cost = e.Cost - a.costSum
+					}
+				}
+				a.costSID, a.costSum = e.SessionID, e.Cost
+				if cost > 0 {
+					emit(Event{Type: "usage", Cost: cost})
+				}
 			case "tool_results":
 				flush()
 				for _, r := range e.Results {
 					sess.Append(session.Message{Role: session.RoleTool, ToolCallID: r.CallID, Name: names[r.CallID], Content: r.Content})
+				}
+				if fin := finished(); fin != nil && *fin != "" {
+					// The user already sees the answer, but it only joins the
+					// transcript with the closing message.
+					sess.DraftText(*fin)
 				}
 				emit(Event{Type: "thinking"})
 			}
@@ -255,32 +282,67 @@ func (a *Agent) runClaude(ctx context.Context, cc *claudecode.Runner, sess *sess
 	}
 }
 
+// A replay is sent whole unless it would crowd the window; then calls and
+// results are clipped. Only the newest replayImages images are sent again.
+const (
+	maxReplay    = 600_000 // bytes, about 150k tokens
+	replayImages = 20
+)
+
 // replay renders turns Claude Code has not seen (taken on another provider,
-// or before the session switched) so it can pick up the conversation.
-func replay(msgs []session.Message) string {
+// or before a prune started a new conversation) so it can pick up from there.
+// It also returns the images to attach ahead of the prompt's own.
+func replay(msgs []session.Message) (string, []session.Image) {
+	s, images := replayText(msgs, 0, 0)
+	if len(s) > maxReplay {
+		s, images = replayText(msgs, 500, 2000)
+	}
+	return s, images
+}
+
+// replayText clips call arguments and results to the given sizes, 0 for whole.
+func replayText(msgs []session.Message, maxArgs, maxResult int) (string, []session.Image) {
+	cut := func(s string, n int) string {
+		if n == 0 {
+			return s
+		}
+		return clip(s, n)
+	}
+	total := 0
+	for _, m := range msgs {
+		total += len(m.Images)
+	}
+	skip := max(0, total-replayImages)
+	var images []session.Image
 	var b strings.Builder
 	for _, m := range msgs {
 		switch m.Role {
 		case session.RoleUser:
 			fmt.Fprintf(&b, "User: %s\n\n", m.Content)
-			if n := len(m.Images); n > 0 {
-				fmt.Fprintf(&b, "(User attached %d image(s), not shown here.)\n\n", n)
+			for _, img := range m.Images {
+				if skip > 0 {
+					skip--
+					b.WriteString("(User attached an image, not shown here.)\n\n")
+					continue
+				}
+				images = append(images, img)
+				fmt.Fprintf(&b, "(User attached an image: number %d of the images in this message.)\n\n", len(images))
 			}
 		case session.RoleAssistant:
 			if strings.TrimSpace(m.Content) != "" {
 				fmt.Fprintf(&b, "Assistant: %s\n\n", m.Content)
 			}
 			for _, c := range m.ToolCalls {
-				fmt.Fprintf(&b, "Assistant called %s %s\n\n", c.Function.Name, clip(c.Function.Arguments, 500))
+				fmt.Fprintf(&b, "Assistant called %s %s\n\n", c.Function.Name, cut(c.Function.Arguments, maxArgs))
 			}
 		case session.RoleTool:
-			fmt.Fprintf(&b, "Result of %s: %s\n\n", m.Name, clip(m.Content, 2000))
+			fmt.Fprintf(&b, "Result of %s: %s\n\n", m.Name, cut(m.Content, maxResult))
 		}
 	}
 	if b.Len() == 0 {
-		return ""
+		return "", nil
 	}
-	return "<earlier_conversation>\n" + strings.TrimSpace(b.String()) + "\n</earlier_conversation>"
+	return "<earlier_conversation>\n" + strings.TrimSpace(b.String()) + "\n</earlier_conversation>", images
 }
 
 func clip(s string, n int) string {

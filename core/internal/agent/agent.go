@@ -57,6 +57,26 @@ type Event struct {
 	Questions []tools.Question `json:"questions,omitempty"`
 	// Answers carries the user's replies on an "answered" event.
 	Answers []tools.Answer `json:"answers,omitempty"`
+	// TokIn / TokOut are one model call's prompt and completion tokens, on a
+	// "usage" event.
+	TokIn  int `json:"tok_in,omitempty"`
+	TokOut int `json:"tok_out,omitempty"`
+	// The part of TokIn read from and written to the prompt cache.
+	TokRead  int `json:"tok_read,omitempty"`
+	TokWrite int `json:"tok_write,omitempty"`
+	// Cost is in USD at API prices, where the backend reports it: on a "usage"
+	// event at the end of a Claude Code run, and on "pruned" (with TokIn and
+	// TokOut) for the call that picked the messages.
+	Cost float64 `json:"cost,omitempty"`
+	// A prune sends "pruning", then "pruned" (Text is the error if it failed).
+	// Count / Freed are how many messages a "pruned" event dropped from the
+	// model's context, and roughly how many tokens that freed.
+	Count int `json:"count,omitempty"`
+	Freed int `json:"freed,omitempty"`
+	// Title and Root describe the new session on a "session_opened" event,
+	// whose Text is its first message.
+	Title string `json:"title,omitempty"`
+	Root  string `json:"root,omitempty"`
 }
 
 type Emit func(Event)
@@ -148,6 +168,16 @@ type Agent struct {
 	// lastPrompt is the prompt_tokens the provider reported for the last
 	// model call (the context popup shows it next to its estimate).
 	lastPrompt atomic.Int64
+	// costSID / costSum are the last Claude Code conversation and its cost so
+	// far, which it reports as a running total (only the running turn uses them).
+	costSID string
+	costSum float64
+
+	// Window, when set, reports the model's context length (0 = unknown).
+	// pruneFloor is the context size below which a full context is not pruned
+	// again; see prune.go (only the running turn touches it).
+	Window     func(context.Context) int
+	pruneFloor int
 }
 
 // SetBroker wires the UI escalation channel.
@@ -275,8 +305,6 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 	}
 	sess.Append(session.Message{Role: session.RoleUser, Content: in.Text, Images: in.Images})
 
-	toolSchemas := a.toolSchemas()
-
 	// The round loop runs until the model stops asking for tools (and the user
 	// queue is empty). Cancellation is the only way out; there is no step cap.
 	for {
@@ -297,7 +325,7 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 		result, err := client.ChatStream(ctx, provider.ChatRequest{
 			Model:    model,
 			Messages: msgs,
-			Tools:    toolSchemas,
+			Tools:    a.toolSchemas(), // a prune adds recall
 		}, func(d provider.Delta) {
 			// Thinking arrives before (and separately from) the answer, so it
 			// is surfaced as its own event and never mixed into the prose.
@@ -315,6 +343,9 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 
 		if result.Usage != nil && result.Usage.PromptTokens > 0 {
 			a.lastPrompt.Store(int64(result.Usage.PromptTokens))
+		}
+		if u := result.Usage; u != nil && (u.PromptTokens > 0 || u.CompletionTokens > 0) {
+			emit(Event{Type: "usage", TokIn: u.PromptTokens, TokOut: u.CompletionTokens})
 		}
 		sess.Append(session.Message{
 			Role:      session.RoleAssistant,
@@ -406,6 +437,7 @@ func (a *Agent) runTool(ctx context.Context, sess *session.Session, call session
 		if ask := a.asker(sess, call, emit); ask != nil {
 			c = tools.WithAsker(c, ask)
 		}
+		c = tools.WithJSSession(c, sess.ID)
 		if a.LocJobs != nil {
 			c = tools.WithJobHost(c, a.LocJobs(call.ID))
 		}
@@ -666,6 +698,9 @@ func (a *Agent) toolSchemas() []provider.ToolSchema {
 	for _, t := range all {
 		if t.Name() == "js" {
 			continue // the loc provider's own tool (see runClaude)
+		}
+		if hidden(t) {
+			continue
 		}
 		out = append(out, provider.ToolSchema{
 			Type: "function",

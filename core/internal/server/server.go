@@ -125,6 +125,7 @@ type sessionState struct {
 	permit  *broker
 	cancel  context.CancelFunc
 	running bool
+	closed  bool // its tab is gone: nothing may start a turn
 	// pending holds the approval request the agent is currently blocked on, if
 	// any. It lets the UI recover a permission card that was missed while the
 	// event stream was disconnected.
@@ -141,6 +142,8 @@ type sessionState struct {
 	// subTool is the orchestrator's subagent tool. The HTTP spawn path goes
 	// through it too, so both entry points actually run the work.
 	subTool *tools.SubagentTool
+	// openTool lets the session's agent open other sessions.
+	openTool *tools.OpenSessionTool
 	// ljobs are the js tool's background jobs this session started, oldest
 	// first (the jobs button and the job chips in the UI).
 	ljobs []tools.LocJob
@@ -154,7 +157,6 @@ type Server struct {
 	mu       sync.Mutex
 	sessions map[string]*sessionState
 	lastID   string
-	words    map[string][]string
 	store    settings
 	projects *projectStore
 
@@ -182,7 +184,6 @@ func New(cfg Config) *Server {
 		cfg:      cfg,
 		mux:      http.NewServeMux(),
 		sessions: map[string]*sessionState{},
-		words:    map[string][]string{},
 		projects: loadProjects(),
 	}
 	s.mcp = newMCPHost(s)
@@ -288,6 +289,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/message", s.auth(s.handleMessage))
 	s.mux.HandleFunc("/status", s.auth(s.handleStatus))
 	s.mux.HandleFunc("/context", s.auth(s.handleContext))
+	s.mux.HandleFunc("/prune", s.auth(s.handlePrune))
+	s.mux.HandleFunc("/usage", s.auth(s.handleUsage))
 	s.mux.HandleFunc("/subagents", s.auth(s.handleSubagents))
 	s.mux.HandleFunc("/queue", s.auth(s.handleQueue))
 	s.mux.HandleFunc("/jobs/stop", s.auth(s.handleJobStop))
@@ -299,7 +302,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/config", s.auth(s.handleConfig))
 	s.mux.HandleFunc("/mode", s.auth(s.handleMode))
 	s.mux.HandleFunc("/models", s.auth(s.handleModels))
-	s.mux.HandleFunc("/completion", s.auth(s.handleCompletion))
 	s.mux.HandleFunc("/file", s.auth(s.handleFile))
 	s.mux.HandleFunc("/health", s.handleHealth)
 	s.mux.HandleFunc("/mcp/", s.auth(s.mcp.handle))
@@ -846,17 +848,44 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		sess.SetMode(string(s.defaultModeLocked()))
 		s.mu.Unlock()
 	}
+	s.addSession(sess)
+
+	writeJSON(w, map[string]any{"id": sess.ID, "root": root, "project_id": sess.ProjectID, "mode": string(sessionMode(sess)), "llm": sess.CurrentLLM()})
+}
+
+// addSession puts a new session among the open ones: grouped, registered, saved
+// and tracked.
+func (s *Server) addSession(sess *session.Session) *sessionState {
 	// Group under the project that owns this folder (creating one if needed).
-	proj := s.projects.ensureForRoot(root)
-	sess.ProjectID = proj.ID
+	sess.ProjectID = s.projects.ensureForRoot(sess.Root).ID
 	st := s.register(sess)
 	// Persist immediately: the id is added to the open list below, and boot
 	// resumes every open id, so the file must exist even if the user never
 	// sends a message before quitting.
-	st.sess.Save(sessionDir())
-	s.trackSession(st.sess.ID, true)
+	sess.Save(sessionDir())
+	s.trackSession(sess.ID, true)
+	return st
+}
 
-	writeJSON(w, map[string]any{"id": sess.ID, "root": root, "project_id": proj.ID, "mode": string(sessionMode(sess)), "llm": st.sess.CurrentLLM()})
+// openFrom opens a new session on behalf of from's agent, in from's mode and on
+// its model, and starts it on its first message. The UI adds it to the sidebar
+// on "session_opened".
+func (s *Server) openFrom(from *sessionState, a tools.OpenSessionArgs) string {
+	sess := session.New(a.Folder)
+	sess.SetTitle(a.Title)
+	sess.AutoTitle(a.Message)
+	sess.SetMode(string(sessionMode(from.sess)))
+	sess.SetLLM(from.sess.CurrentLLM())
+	st := s.addSession(sess)
+
+	title := sess.CurrentTitle()
+	from.sess.AddOpened(title + "\n" + a.Message)
+	run := st.deliver(session.Prompt{Text: a.Message})
+	events.broadcast(agent.Event{Type: "session_opened", SessionID: sess.ID, Title: title, Root: sess.Root, Text: a.Message})
+	if run != nil {
+		go st.runDetached(run)
+	}
+	return title
 }
 
 // maxSubagentDepth bounds how deep delegation can nest. The orchestrator is
@@ -964,6 +993,15 @@ func (r *subagentRunner) Stop(id string) {
 	}
 }
 
+// StopAll cancels every background run (the session is closing).
+func (r *subagentRunner) StopAll() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, cancel := range r.bg {
+		cancel()
+	}
+}
+
 // run executes the nested agent loop. forward controls whether the child's
 // streamed events reach the chat; when false only board snapshots are sent.
 func (r *subagentRunner) run(ctx context.Context, id, name, task string, forward bool) (string, error) {
@@ -975,6 +1013,8 @@ func (r *subagentRunner) run(ctx context.Context, id, name, task string, forward
 	// transcript while still sharing the project root.
 	child := session.New(r.sess.Root)
 	child.SetTitle(name)
+	tools.OpenSubagentJS(r.sess.ID, child.ID)
+	defer tools.CloseJS(child.ID)
 
 	// Build the child's own tool registry: same capabilities as the parent,
 	// but with a subagent tool pinned at the depth limit so this worker cannot
@@ -1060,6 +1100,7 @@ func (s *Server) register(sess *session.Session) *sessionState {
 	reg := tools.NewRegistry()
 	// The todo tool mutates this session's task list, so it is bound per session.
 	reg.Add(tools.NewTodoTool(sess))
+	reg.Add(tools.NewRecallTool(sess))
 	// The subagent manager is the orchestration board for this session; the
 	// tool drives it and the command bridge renders it. It must exist before
 	// the tool that mutates it is registered.
@@ -1071,6 +1112,11 @@ func (s *Server) register(sess *session.Session) *sessionState {
 	ag := &agent.Agent{Tools: reg, Host: s.mcp, Jobs: jobs, Instructions: agent.LoadInstructions()}
 	ag.Configure(client, model, gov)
 	ag.SetClaude(cc)
+	ag.Window = func(ctx context.Context) int {
+		backend := s.backendName(sess)
+		_, model, _ := ag.Current()
+		return s.contextWindow(ctx, backend, model)
+	}
 	st := &sessionState{sess: sess, agent: ag, permit: newBroker(), subs: subs}
 	// The js tool's background jobs show in the UI and wake this session
 	// when they end unseen.
@@ -1100,6 +1146,10 @@ func (s *Server) register(sess *session.Session) *sessionState {
 	subTool.OnChange = func() { s.broadcastSubagents(st) }
 	reg.Add(subTool)
 	st.subTool = subTool
+	st.openTool = &tools.OpenSessionTool{Open: func(a tools.OpenSessionArgs) (string, error) {
+		return s.openFrom(st, a), nil
+	}}
+	reg.Add(st.openTool)
 
 	ag.SetBroker(st.permit)
 	ag.SetSubagents(subs)
@@ -1122,7 +1172,26 @@ func (s *Server) register(sess *session.Session) *sessionState {
 	}
 	s.sessions[sess.ID] = st
 	s.lastID = sess.ID
+	tools.OpenJS(sess.ID)
 	return st
+}
+
+// shutdown stops everything a session runs, when its tab is closed or the
+// session is deleted: the turn, subagents, background jobs and JS contexts.
+// Call it without s.mu.
+func (st *sessionState) shutdown() {
+	st.mu.Lock()
+	st.closed = true
+	st.queue = nil
+	if st.cancel != nil {
+		st.cancel()
+	}
+	st.mu.Unlock()
+	st.permit.cancelAll()
+	st.subTool.StopAll()
+	st.runner.StopAll()
+	st.agent.Jobs.KillAll()
+	tools.CloseJS(st.sess.ID)
 }
 
 // handleSessions lists stored sessions (newest activity first) plus the
@@ -1151,7 +1220,7 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 	// /permission would all resolve to a fresh idle state, so the UI would show
 	// nothing running, Stop would do nothing and a pending approval could never
 	// be answered. Reuse the live state instead (its in-memory transcript is
-	// also newer than the file, which is only saved at the end of a turn).
+	// also newer than the file, which trails a running turn).
 	s.mu.Lock()
 	st := s.sessions[body.ID]
 	s.mu.Unlock()
@@ -1166,6 +1235,11 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 		}
 		if sess.ProjectID == "" {
 			sess.ProjectID = s.projects.ensureForRoot(sess.Root).ID
+		}
+		// A turn cut off by quitting (or a crash) comes back as far as it got,
+		// and waits for the user.
+		if sess.Settle() {
+			sess.Save(sessionDir())
 		}
 		// The session's permission mode (YOLO included) is restored as saved,
 		// so a session reopened after a restart keeps the mode it was left in.
@@ -1185,19 +1259,20 @@ func (s *Server) handleResume(w http.ResponseWriter, r *http.Request) {
 
 	sess := st.sess
 	writeJSON(w, map[string]any{
-		"id":         sess.ID,
-		"root":       sess.Root,
-		"title":      sess.CurrentTitle(),
-		"project_id": sess.ProjectID,
-		"mode":       string(sessionMode(sess)),
-		"llm":        sess.CurrentLLM(),
-		"messages":   sess.Snapshot(),
-		"audit":      sess.AuditSnapshot(),
-		"asks":       sess.AsksSnapshot(),
-		"todos":      sess.TodosSnapshot(),
-		"running":    running,
-		"pending":    pending,
-		"queue":      queue,
+		"id":          sess.ID,
+		"root":        sess.Root,
+		"title":       sess.CurrentTitle(),
+		"project_id":  sess.ProjectID,
+		"last_active": sess.LastActiveAt(),
+		"mode":        string(sessionMode(sess)),
+		"llm":         sess.CurrentLLM(),
+		"messages":    sess.Snapshot(),
+		"audit":       sess.AuditSnapshot(),
+		"asks":        sess.AsksSnapshot(),
+		"todos":       sess.TodosSnapshot(),
+		"running":     running,
+		"pending":     pending,
+		"queue":       queue,
 	})
 }
 
@@ -1260,14 +1335,13 @@ func (s *Server) handleDelete(w http.ResponseWriter, r *http.Request) {
 	// Drop it from the open list and tear down any live state first.
 	s.trackSession(body.SessionID, false)
 	s.mu.Lock()
-	if st, ok := s.sessions[body.SessionID]; ok {
-		if st.cancel != nil {
-			st.cancel()
-		}
-		st.permit.cancelAll()
-		st.agent.Jobs.KillAll()
-		delete(s.sessions, body.SessionID)
+	st := s.sessions[body.SessionID]
+	s.mu.Unlock()
+	if st != nil {
+		st.shutdown()
 	}
+	s.mu.Lock()
+	delete(s.sessions, body.SessionID)
 	if s.lastID == body.SessionID {
 		s.lastID = ""
 	}
@@ -1398,13 +1472,7 @@ func (s *Server) handleClose(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&body)
 	st, id := s.getState(body.SessionID)
 	if st != nil {
-		st.mu.Lock()
-		if st.cancel != nil {
-			st.cancel()
-		}
-		st.mu.Unlock()
-		st.permit.cancelAll()
-		st.agent.Jobs.KillAll()
+		st.shutdown()
 		st.sess.Save(sessionDir())
 	}
 	s.mu.Lock()
@@ -1446,57 +1514,70 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	st.mu.Lock()
-	if st.running {
-		// The agent is mid-turn: hold the message in the queue. The running
-		// agent loop drains the whole queue at its next round, so all messages
-		// queued here are picked up together in one go — no restart needed.
-		st.queue = append(st.queue, prompt)
-		st.mu.Unlock()
+	// This is the only way in for the user's own words, so what they asked for
+	// is judged from what is logged here.
+	st.sess.AddSaid(body.Text)
+	run := st.deliver(prompt)
+	if run == nil {
+		st.persist()
 		events.broadcast(agent.Event{Type: "queued", SessionID: st.sess.ID, Text: body.Text})
 		writeJSON(w, map[string]any{"ok": true, "queued": true})
 		return
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	st.cancel = cancel
-	st.running = true
-	st.mu.Unlock()
-
-	// Auto-title from the first user message (rename overrides it later).
-	if strings.TrimSpace(body.Text) != "" {
-		st.sess.AutoTitle(body.Text)
-	} else {
-		st.sess.AutoTitle("Image")
-	}
-	if err := runTurn(ctx, st, prompt); err != nil {
+	if err := run(); err != nil {
 		writeJSON(w, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 	writeJSON(w, map[string]any{"ok": true})
 }
 
-// wake delivers a message the user didn't type (a background job of the js
-// tool ended) as if they had: folded into the running turn's next round, or,
-// when the session is idle, starting a turn of its own.
-func wake(st *sessionState, text string) {
-	prompt := session.Prompt{Text: text}
+// deliver gives the session a message. If it is idle, the turn is marked
+// running and run plays it to its end. If it is mid-turn, run is nil and the
+// message waits in the queue: the running agent loop drains the whole queue at
+// its next round, so all messages queued here are picked up together in one go,
+// with no restart needed. A closed session drops the message.
+func (st *sessionState) deliver(prompt session.Prompt) (run func() error) {
 	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.closed {
+		return nil
+	}
 	if st.running {
 		st.queue = append(st.queue, prompt)
-		st.mu.Unlock()
-		return // the "user" event comes when the agent drains it
+		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	st.cancel = cancel
 	st.running = true
-	st.mu.Unlock()
+	// Auto-title from the first user message (rename overrides it later).
+	if strings.TrimSpace(prompt.Text) != "" {
+		st.sess.AutoTitle(prompt.Text)
+	} else {
+		st.sess.AutoTitle("Image")
+	}
+	return func() error { return runTurn(ctx, st, prompt) }
+}
+
+// runDetached plays a turn no request is waiting on, so nobody else would tell
+// the UI that it ended early.
+func (st *sessionState) runDetached(run func() error) {
+	if err := run(); err != nil {
+		events.broadcast(agent.Event{Type: "done", SessionID: st.sess.ID})
+	}
+}
+
+// wake delivers a message the user didn't type (a background job of the js
+// tool ended) as if they had: folded into the running turn's next round, or,
+// when the session is idle, starting a turn of its own.
+func wake(st *sessionState, text string) {
+	run := st.deliver(session.Prompt{Text: text})
+	if run == nil {
+		return // queued: the "user" event comes when the agent drains it
+	}
 	// The UI didn't render this message itself: the "user" event adds the
 	// bubble and marks the tab busy.
 	events.broadcast(agent.Event{Type: "user", SessionID: st.sess.ID, Text: text})
-	if err := runTurn(ctx, st, prompt); err != nil {
-		// No request is waiting on this turn to report its end; tell the UI.
-		events.broadcast(agent.Event{Type: "done", SessionID: st.sess.ID})
-	}
+	st.runDetached(run)
 }
 
 // runTurn runs prompt, then every message queued meanwhile, until the queue
@@ -1504,8 +1585,10 @@ func wake(st *sessionState, text string) {
 // returns the error that ended the turn early, if any.
 func runTurn(ctx context.Context, st *sessionState, prompt session.Prompt) error {
 	sid := st.sess.ID
+	record, stopSaving := st.autosave()
 	emit := func(ev agent.Event) {
 		ev.SessionID = sid
+		record(ev)
 		st.mu.Lock()
 		switch ev.Type {
 		case "permission_request", "question":
@@ -1542,6 +1625,15 @@ func runTurn(ctx context.Context, st *sessionState, prompt session.Prompt) error
 			events.broadcast(agent.Event{Type: "done", SessionID: sid})
 			st.mu.Unlock()
 			st.permit.cancelAll()
+			stopSaving()
+			// A /message may already have started the next turn, whose draft
+			// must survive; that turn saves itself.
+			st.mu.Lock()
+			if !st.running {
+				st.sess.ClearDraft()
+				st.sess.SetQueued(nil)
+			}
+			st.mu.Unlock()
 			st.sess.Touch()
 			st.sess.Save(sessionDir())
 			return nil
@@ -1556,7 +1648,12 @@ func runTurn(ctx context.Context, st *sessionState, prompt session.Prompt) error
 		err = ctx.Err()
 	}
 
+	stopSaving()
 	st.mu.Lock()
+	// Keep what was streamed before the stop or error, before a new turn can
+	// start. The queue is dropped, as the UI shows.
+	st.sess.SetQueued(nil)
+	st.sess.Settle()
 	st.running = false
 	st.cancel = nil
 	st.queue = nil
@@ -1765,11 +1862,15 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request) {
 	}
 	st.mu.Lock()
 	if body.Text == "" {
+		for _, q := range st.queue {
+			st.sess.Unsay(q.Text)
+		}
 		st.queue = nil
 	} else {
 		for i, q := range st.queue {
 			if q.Text == body.Text {
 				st.queue = append(st.queue[:i], st.queue[i+1:]...)
+				st.sess.Unsay(q.Text)
 				break
 			}
 		}
@@ -1888,27 +1989,6 @@ func (s *Server) handleCancel(w http.ResponseWriter, r *http.Request) {
 		st.permit.cancelAll()
 	}
 	writeJSON(w, map[string]any{"ok": true})
-}
-
-// handleCompletion returns identifier-like words from the project for inline
-// completion in the composer.
-func (s *Server) handleCompletion(w http.ResponseWriter, r *http.Request) {
-	st, _ := s.getState(r.URL.Query().Get("session_id"))
-	if st == nil {
-		writeJSON(w, map[string]any{"words": []string{}})
-		return
-	}
-	root := st.agent.Root()
-	s.mu.Lock()
-	words, ok := s.words[root]
-	s.mu.Unlock()
-	if !ok {
-		words = BuildWords(root, 4000)
-		s.mu.Lock()
-		s.words[root] = words
-		s.mu.Unlock()
-	}
-	writeJSON(w, map[string]any{"words": words})
 }
 
 // handleFile returns the current on-disk content of a file in the project so

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,12 +18,16 @@ import (
 )
 
 // JSTool is loc's persistent V8 context (github.com/helios-live/loc,
-// `loc -engine`) as a tool: the "loc" provider's only tool. Each project
-// root gets one long-lived loc process, so variables survive between calls
-// and turns; it dies with blocks (its stdin closes). fs.* inside it is
+// `loc -engine`) as a tool: the "loc" provider's only tool. Each session gets
+// its own long-lived loc process, so variables survive between calls and
+// turns and one session's long script never holds up another's; it dies with
+// the session or blocks (its stdin closes). fs.* inside it is
 // confined to the root by loc itself; fetch, git and store reach further,
 // which is what the governor's judge weighs.
-type JSTool struct{}
+//
+// Marks adds the message_ids parameter (session.MarkRefs); the agent reads
+// it from the call, the engine never sees it.
+type JSTool struct{ Marks bool }
 
 // LocBin finds the loc binary: $BLOCKS_LOC_BIN, PATH, then the usual
 // install spots (an app opened from Finder has a bare PATH).
@@ -62,7 +67,10 @@ func (JSTool) Description() string {
 	return "Run a JavaScript script in the persistent V8 context. Returns LOG, RESULT or ERROR."
 }
 
-func (JSTool) Schema() json.RawMessage {
+func (t JSTool) Schema() json.RawMessage {
+	if t.Marks {
+		return json.RawMessage(`{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source"},"message_ids":{"type":"array","items":{"type":"integer"},"description":"Earlier results you no longer need, by the N in the [message_id: N] at their end. They are removed from your context later, when that is cheap; originals can be recalled. Mark every result as soon as it is used up."}},"required":["code"]}`)
+	}
 	return json.RawMessage(`{"type":"object","properties":{"code":{"type":"string","description":"JavaScript source"}},"required":["code"]}`)
 }
 
@@ -99,13 +107,15 @@ func (JSTool) Run(ctx context.Context, root string, args json.RawMessage) Result
 	if err := json.Unmarshal(args, &a); err != nil || strings.TrimSpace(a.Code) == "" {
 		return Result{Output: "js: missing code", Error: true}
 	}
-	e, err := engineFor(root)
+	key := engineKey(root, jsSessionFrom(ctx))
+	e, err := acquireEngine(ctx, key, root)
 	if err != nil {
-		return Result{Output: "js: " + err.Error(), Error: true}
+		return Result{Output: "js: not run: " + err.Error(), Error: true}
 	}
+	defer e.release()
 	resp, err := e.run(ctx, a.Code)
 	if err != nil {
-		dropEngine(root, e)
+		dropEngine(key, e)
 		return Result{Output: "js: " + err.Error() + " (the JS context was lost; a new one starts on the next call)", Error: true}
 	}
 	if resp.Finished {
@@ -123,10 +133,13 @@ type engineResp struct {
 }
 
 type locEngine struct {
-	mu    sync.Mutex // one script at a time per context
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	lines chan lineOrErr // everything loc writes except events
+	session string        // whose context this is ("" outside a session)
+	turn    chan struct{} // holds one token: one script at a time per context
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	lines   chan lineOrErr // everything loc writes except events
+	gone    chan struct{}  // closed by stop
+	once    sync.Once
 
 	wmu    sync.Mutex
 	cur    *JobHost         // the running call's host: jobs started now are its
@@ -161,6 +174,19 @@ type LocJob struct {
 	Log     string  `json:"-"`
 }
 
+type jsSessionKey struct{}
+
+// WithJSSession names the session a js call belongs to; each session has its
+// own JS context.
+func WithJSSession(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, jsSessionKey{}, id)
+}
+
+func jsSessionFrom(ctx context.Context) string {
+	id, _ := ctx.Value(jsSessionKey{}).(string)
+	return id
+}
+
 type jobHostKey struct{}
 
 // WithJobHost gives the js tool a way to report jobs to the calling session.
@@ -180,20 +206,32 @@ func (e *locEngine) read(sc *bufio.Scanner) {
 	for sc.Scan() {
 		var l engineLine
 		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
-			e.lines <- lineOrErr{err: err}
+			e.put(lineOrErr{err: err})
 			return
 		}
 		if l.Event != nil {
 			e.event(l.Event)
 			continue
 		}
-		e.lines <- lineOrErr{l: l}
+		if !e.put(lineOrErr{l: l}) {
+			return
+		}
 	}
 	err := sc.Err()
 	if err == nil {
 		err = io.EOF
 	}
-	e.lines <- lineOrErr{err: err}
+	e.put(lineOrErr{err: err})
+}
+
+// put hands a line to the running script, or gives up once loc is stopped.
+func (e *locEngine) put(x lineOrErr) bool {
+	select {
+	case e.lines <- x:
+		return true
+	case <-e.gone:
+		return false
+	}
 }
 
 // event handles loc's job events: "job_state" on every start and end (for
@@ -245,6 +283,12 @@ func (j *jobEvent) note() string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "[background job %d %s after %.1fs: %s]\n", j.ID, how, j.Seconds, clipLine(j.Cmd))
+	if clipLine(j.Cmd) != j.Cmd { // the UI's job card shows it whole; JSON keeps it on one line
+		b.WriteString("Full command: ")
+		enc := json.NewEncoder(&b) // ends with a newline
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(j.Cmd)
+	}
 	if t := strings.TrimRight(j.Tail, "\n"); t != "" {
 		b.WriteString("End of its output:\n" + t + "\n")
 	}
@@ -256,13 +300,105 @@ func (j *jobEvent) note() string {
 
 var (
 	enginesMu sync.Mutex
-	engines   = map[string]*locEngine{}
+	engines   = map[string]*locEngine{} // by engineKey
+	jsOpen    = map[string]string{}     // sessions that may have a context -> parent session ("" if none)
 )
 
-func engineFor(root string) (*locEngine, error) {
+// OpenJS lets a session have a JS context, until CloseJS. Only sessions on
+// the tab bar are open.
+func OpenJS(session string) {
+	enginesMu.Lock()
+	jsOpen[session] = ""
+	enginesMu.Unlock()
+}
+
+// OpenSubagentJS does the same for a subagent's session; it closes with its
+// parent, and stays closed if the parent already is.
+func OpenSubagentJS(parent, session string) {
+	enginesMu.Lock()
+	if _, ok := jsOpen[parent]; ok {
+		jsOpen[session] = parent
+	}
+	enginesMu.Unlock()
+}
+
+// engineKey is the root alone for calls outside a session.
+func engineKey(root, session string) string {
+	if session == "" {
+		return root
+	}
+	return root + "\x00" + session
+}
+
+// acquireEngine returns the context for key once no other script runs in it;
+// the caller releases it. Cancelling the wait leaves the running script alone.
+func acquireEngine(ctx context.Context, key, root string) (*locEngine, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		e, err := engineFor(key, root, jsSessionFrom(ctx))
+		if err != nil {
+			return nil, err
+		}
+		select {
+		case e.turn <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		select {
+		case <-e.gone: // the script before this one lost the context
+			e.release()
+			continue
+		default:
+		}
+		if err := ctx.Err(); err != nil {
+			e.release()
+			return nil, err
+		}
+		return e, nil
+	}
+}
+
+func (e *locEngine) release() { <-e.turn }
+
+// CloseJS ends the JS contexts of a session and its subagents, with the
+// background jobs in them; no new one starts until OpenJS.
+func CloseJS(session string) {
+	if session == "" {
+		return
+	}
+	enginesMu.Lock()
+	gone := map[string]bool{session: true}
+	for id, parent := range jsOpen {
+		if parent == session {
+			gone[id] = true
+		}
+	}
+	for id := range gone {
+		delete(jsOpen, id)
+	}
+	var es []*locEngine
+	for k, e := range engines {
+		if gone[e.session] {
+			delete(engines, k)
+			es = append(es, e)
+		}
+	}
+	enginesMu.Unlock()
+	for _, e := range es {
+		e.in.Close()
+		e.stop()
+	}
+}
+
+func engineFor(key, root, session string) (*locEngine, error) {
 	enginesMu.Lock()
 	defer enginesMu.Unlock()
-	if e := engines[root]; e != nil {
+	if _, ok := jsOpen[session]; session != "" && !ok {
+		return nil, errors.New("the session is closed")
+	}
+	if e := engines[key]; e != nil {
 		return e, nil
 	}
 	store := filepath.Join(root, ".dream", "store.json")
@@ -282,16 +418,20 @@ func engineFor(root string) (*locEngine, error) {
 	}
 	sc := bufio.NewScanner(stdout)
 	sc.Buffer(make([]byte, 1<<20), 64<<20)
-	e := &locEngine{cmd: cmd, in: in, lines: make(chan lineOrErr), owners: map[int]*JobHost{}, starts: map[int]int64{}}
+	e := &locEngine{
+		session: session, turn: make(chan struct{}, 1), cmd: cmd, in: in,
+		lines: make(chan lineOrErr), gone: make(chan struct{}),
+		owners: map[int]*JobHost{}, starts: map[int]int64{},
+	}
 	go e.read(sc)
-	engines[root] = e
+	engines[key] = e
 	return e, nil
 }
 
-func dropEngine(root string, e *locEngine) {
+func dropEngine(key string, e *locEngine) {
 	enginesMu.Lock()
-	if engines[root] == e {
-		delete(engines, root)
+	if engines[key] == e {
+		delete(engines, key)
 	}
 	enginesMu.Unlock()
 	e.in.Close()
@@ -299,7 +439,10 @@ func dropEngine(root string, e *locEngine) {
 }
 
 // stop ends loc: TERM first, so it can stop its background jobs, then KILL.
-func (e *locEngine) stop() {
+func (e *locEngine) stop() { e.once.Do(e.kill) }
+
+func (e *locEngine) kill() {
+	close(e.gone)
 	done := make(chan struct{})
 	go func() { e.cmd.Wait(); close(done) }()
 	if e.cmd.Process.Signal(syscall.SIGTERM) != nil {
@@ -316,10 +459,9 @@ func (e *locEngine) stop() {
 }
 
 // run sends one script and waits for its answer. A cancelled turn kills the
-// context (a script can't be stopped half way otherwise).
+// context (a script can't be stopped half way otherwise). The caller holds
+// the engine (acquireEngine).
 func (e *locEngine) run(ctx context.Context, code string) (engineResp, error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	e.wmu.Lock()
 	e.cur = jobHostFrom(ctx)
 	e.wmu.Unlock()

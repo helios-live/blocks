@@ -96,12 +96,21 @@ func (r ChatRequest) MarshalJSON() ([]byte, error) {
 	if r.Reason != "" && !sawSystem {
 		msgs = append([]wireMsg{{Role: session.RoleSystem, Content: r.Reason}}, msgs...)
 	}
+	// Streams only report token usage when asked to.
+	type streamOpts struct {
+		IncludeUsage bool `json:"include_usage"`
+	}
+	var so *streamOpts
+	if r.Stream {
+		so = &streamOpts{IncludeUsage: true}
+	}
 	return json.Marshal(struct {
-		Model    string       `json:"model"`
-		Messages []wireMsg    `json:"messages"`
-		Tools    []ToolSchema `json:"tools,omitempty"`
-		Stream   bool         `json:"stream"`
-	}{r.Model, msgs, r.Tools, r.Stream})
+		Model         string       `json:"model"`
+		Messages      []wireMsg    `json:"messages"`
+		Tools         []ToolSchema `json:"tools,omitempty"`
+		Stream        bool         `json:"stream"`
+		StreamOptions *streamOpts  `json:"stream_options,omitempty"`
+	}{r.Model, msgs, r.Tools, r.Stream, so})
 }
 
 type Usage struct {
@@ -131,6 +140,8 @@ type StreamResult struct {
 	Content   string
 	ToolCalls []session.ToolCall
 	Usage     *Usage
+	// Cost is in USD, 0 when the backend does not report it.
+	Cost float64
 	// Reasoning is the full thinking text, for callers that want to record it.
 	Reasoning string
 }

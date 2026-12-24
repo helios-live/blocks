@@ -21,25 +21,8 @@ func env(k, def string) string {
 	return def
 }
 
-func main() {
-	// Usage: blocksd [--loc-no-instructions] [root]
-	// --loc-no-instructions keeps ~/.config/blocks/AGENTS.md / ~/.claude/CLAUDE.md
-	// out of the loc provider's prompt (other backends still get it).
-	root := ""
-	for _, a := range os.Args[1:] {
-		switch a {
-		case "--loc-no-instructions", "-loc-no-instructions":
-			agent.LocIgnoreInstructions = true
-		default:
-			if root == "" {
-				root = a
-			}
-		}
-	}
-	if root == "" {
-		root = os.Getenv("BLOCKS_ROOT")
-	}
-
+// config reads the environment.
+func config(root string) server.Config {
 	// Models are left empty unless explicitly set: a non-empty default here
 	// would always beat the saved setting in server.New(), so the user's
 	// persisted choice could never take effect across restarts.
@@ -61,8 +44,36 @@ func main() {
 	if v, ok := os.LookupEnv("BLOCKS_LOCAL_REASON"); ok {
 		cfg.LocalReason, cfg.LocalReasonSet = v, true
 	}
+	return cfg
+}
 
-	srv := server.New(cfg)
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "run" {
+		if err := runScript(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "blocksd:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// Usage: blocksd [--loc-no-instructions] [root]
+	// --loc-no-instructions keeps ~/.config/blocks/AGENTS.md / ~/.claude/CLAUDE.md
+	// out of the loc provider's prompt (other backends still get it).
+	root := ""
+	for _, a := range os.Args[1:] {
+		switch a {
+		case "--loc-no-instructions", "-loc-no-instructions":
+			agent.LocIgnoreInstructions = true
+		default:
+			if root == "" {
+				root = a
+			}
+		}
+	}
+	if root == "" {
+		root = os.Getenv("BLOCKS_ROOT")
+	}
+
+	srv := server.New(config(root))
 
 	addr, err := srv.Listen()
 	if err != nil {
@@ -80,4 +91,5 @@ func main() {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	<-sig
+	srv.Flush() // keep turns still running
 }

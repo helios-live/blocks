@@ -68,7 +68,7 @@ type TurnRequest struct {
 // Event is one decoded line of Claude Code's stream-json output, reduced to
 // what blocks needs.
 type Event struct {
-	// Kind: token | thinking | assistant | tool_results | result
+	// Kind: session | token | thinking | assistant | usage | tool_results | result
 	Kind string
 	Text string
 	// Thinking is the model's reasoning: streamed incrementally on a
@@ -87,9 +87,16 @@ type Event struct {
 	// event (input + cache read + cache write tokens), 0 when unreported.
 	Context int
 
+	// usage: one API call's prompt tokens (cache included) and output tokens
+	In, Out int
+	// the part of In read from and written to the prompt cache
+	CacheRead, CacheWrite int
+
 	// result
 	SessionID string
 	IsError   bool
+	// Cost is what the whole run would cost at API prices, in USD.
+	Cost float64
 }
 
 type ToolResult struct {
@@ -300,16 +307,19 @@ func (r *Runner) ChatStream(ctx context.Context, req provider.ChatRequest, onDel
 	if onDelta != nil {
 		onDelta(provider.Delta{Content: res.Text})
 	}
-	return &provider.StreamResult{Content: res.Text}, nil
+	return &provider.StreamResult{Content: res.Text, Cost: res.Cost,
+		Usage: &provider.Usage{PromptTokens: res.In, CompletionTokens: res.Out}}, nil
 }
 
 // line is the subset of stream-json fields blocks reads.
 type line struct {
-	Type      string `json:"type"`
-	Subtype   string `json:"subtype"`
-	SessionID string `json:"session_id"`
-	IsError   bool   `json:"is_error"`
-	Result    string `json:"result"`
+	Type      string    `json:"type"`
+	Subtype   string    `json:"subtype"`
+	SessionID string    `json:"session_id"`
+	IsError   bool      `json:"is_error"`
+	Result    string    `json:"result"`
+	Cost      float64   `json:"total_cost_usd"`
+	Usage     *tokUsage `json:"usage"` // on the result line, the whole run's
 	Event     *struct {
 		Type  string `json:"type"`
 		Delta struct {
@@ -317,16 +327,25 @@ type line struct {
 			Text     string `json:"text"`
 			Thinking string `json:"thinking"`
 		} `json:"delta"`
+		// message_start carries the prompt usage, message_delta the final
+		// output count.
+		Message *struct {
+			Usage *tokUsage `json:"usage"`
+		} `json:"message"`
+		Usage *tokUsage `json:"usage"`
 	} `json:"event"`
 	Message *struct {
-		ID      string  `json:"id"`
-		Content []block `json:"content"`
-		Usage   *struct {
-			In         int `json:"input_tokens"`
-			CacheRead  int `json:"cache_read_input_tokens"`
-			CacheWrite int `json:"cache_creation_input_tokens"`
-		} `json:"usage"`
+		ID      string    `json:"id"`
+		Content []block   `json:"content"`
+		Usage   *tokUsage `json:"usage"`
 	} `json:"message"`
+}
+
+type tokUsage struct {
+	In         int `json:"input_tokens"`
+	CacheRead  int `json:"cache_read_input_tokens"`
+	CacheWrite int `json:"cache_creation_input_tokens"`
+	Out        int `json:"output_tokens"`
 }
 
 type block struct {
@@ -351,13 +370,15 @@ func parse(r io.Reader, onEvent func(Event)) (string, *Event, error) {
 	sc.Buffer(make([]byte, 1024*1024), 64*1024*1024)
 	sid := ""
 	var res *Event
+	var call tokUsage // prompt tokens of the API call being streamed
 	for sc.Scan() {
 		var l line
 		if json.Unmarshal(sc.Bytes(), &l) != nil {
 			continue
 		}
-		if l.SessionID != "" {
+		if l.SessionID != "" && l.SessionID != sid {
 			sid = l.SessionID
+			emit(Event{Kind: "session", SessionID: sid})
 		}
 		switch l.Type {
 		case "stream_event":
@@ -365,6 +386,15 @@ func parse(r io.Reader, onEvent func(Event)) (string, *Event, error) {
 				continue
 			}
 			switch {
+			case l.Event.Type == "message_start":
+				call = tokUsage{}
+				if m := l.Event.Message; m != nil && m.Usage != nil {
+					call = *m.Usage
+				}
+			case l.Event.Type == "message_delta" && l.Event.Usage != nil:
+				emit(Event{Kind: "usage", In: call.In + call.CacheRead + call.CacheWrite, Out: l.Event.Usage.Out,
+					CacheRead: call.CacheRead, CacheWrite: call.CacheWrite})
+				call = tokUsage{}
 			case l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "text_delta":
 				emit(Event{Kind: "token", Text: l.Event.Delta.Text})
 			case l.Event.Type == "content_block_delta" && l.Event.Delta.Type == "thinking_delta":
@@ -418,7 +448,10 @@ func parse(r io.Reader, onEvent func(Event)) (string, *Event, error) {
 				emit(ev)
 			}
 		case "result":
-			res = &Event{Kind: "result", Text: l.Result, SessionID: l.SessionID, IsError: l.IsError}
+			res = &Event{Kind: "result", Text: l.Result, SessionID: l.SessionID, IsError: l.IsError, Cost: l.Cost}
+			if u := l.Usage; u != nil {
+				res.In, res.Out = u.In+u.CacheRead+u.CacheWrite, u.Out
+			}
 			emit(*res)
 		}
 	}

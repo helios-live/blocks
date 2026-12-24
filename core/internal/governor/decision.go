@@ -51,18 +51,20 @@ func (j *DecisionJudge) Decide(ctx context.Context, req JudgeRequest) (Decision,
 	if minAllow == 0 {
 		minAllow = 0.6
 	}
-	call, _ := json.MarshalIndent(req, "", "  ")
-	// The chat judge's rules, minus its output format: the Decisions API
-	// shapes the answer itself.
-	rules, _, _ := strings.Cut(judgeSystemPrompt, "\nRespond with ONLY")
+	rules, data := req.question()
+	instructions, criteria := "Should this tool call run automatically (allow), wait for the human (ask), or be refused (deny)?", verdictCriteria
+	if req.Asked != nil {
+		instructions, criteria = "Did the user ask for this new session (allow), or must they be asked first (ask)?", askedCriteria
+		minAllow = max(minAllow, minAsked)
+	}
 	body, _ := json.Marshal(map[string]any{
 		"model": model,
-		"state": rules + "\nProposed tool call:\n" + string(call),
+		"state": rules + "\nProposed tool call:\n" + data,
 		"questions": map[string]any{
 			"verdict": map[string]any{
 				"type":         "choice",
-				"instructions": "Should this tool call run automatically (allow), wait for the human (ask), or be refused (deny)?",
-				"criteria":     verdictCriteria,
+				"instructions": instructions,
+				"criteria":     criteria,
 			},
 		},
 	})

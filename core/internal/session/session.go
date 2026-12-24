@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -46,6 +45,9 @@ type Message struct {
 	// the answer; it is kept for display and deliberately not replayed to the
 	// provider as the assistant's content.
 	Reasoning string `json:"reasoning,omitempty"`
+	// Pruned, when set, is the note the model is sent in place of this message.
+	// The message itself stays here, for the UI, search and recall.
+	Pruned string `json:"pruned,omitempty"`
 }
 
 // Image is one inline image attachment, base64-encoded.
@@ -136,6 +138,11 @@ type Session struct {
 	Archived   bool      `json:"archived,omitempty"`
 	Messages   []Message `json:"messages"`
 
+	// Draft and Queued are the running turn's unfinished part and the messages
+	// waiting for it. Settle folds them into Messages after an interruption.
+	Draft  *Draft   `json:"draft,omitempty"`
+	Queued []Prompt `json:"queued,omitempty"`
+
 	// Todos is the agent's task list for this session, persisted so the plan
 	// panel survives app restarts.
 	Todos []Todo `json:"todos,omitempty"`
@@ -151,6 +158,13 @@ type Session struct {
 	// --resume (it ignores a new --system-prompt and --append-system-prompt),
 	// so a changed prompt has to be delivered inside the next user message.
 	ClaudeSystem string `json:"claude_system,omitempty"`
+
+	// LastRef numbers tool results and Marked holds the ones the model no
+	// longer needs, both on loc only (see prune.go).
+	LastRef int `json:"last_ref,omitempty"`
+	// CacheAt is when Claude last used this conversation's prompt cache.
+	CacheAt time.Time    `json:"cache_at,omitzero"`
+	Marked  map[int]bool `json:"marked,omitempty"`
 
 	// Mode is this session's permission mode (see governor.Mode). Empty means
 	// the default mode. Each session carries its own, so switching modes in
@@ -171,6 +185,10 @@ type Session struct {
 	// Asks are the questions the agent put to the user (ask_user, or a loc
 	// script's ask()) with the replies, so the transcript can show them.
 	Asks []AskRecord `json:"asks,omitempty"`
+
+	// Said is what the user typed in this chat and the sessions opened from it
+	// (see said.go).
+	Said []Said `json:"said,omitempty"`
 }
 
 // AskRecord is one question set and the user's reply. At is the number of
@@ -201,6 +219,13 @@ func (s *Session) Touch() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.LastActive = time.Now()
+}
+
+// LastActiveAt returns the activity time under the lock.
+func (s *Session) LastActiveAt() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.LastActive
 }
 
 // SetTitle sets the display title. Empty titles are ignored.
@@ -249,6 +274,9 @@ func (s *Session) Append(m Message) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Messages = append(s.Messages, m)
+	if m.Role == RoleAssistant {
+		s.Draft = nil // the message replaces what was streamed of it
+	}
 }
 
 func (s *Session) Snapshot() []Message {
@@ -260,7 +288,8 @@ func (s *Session) Snapshot() []Message {
 }
 
 // SnapshotForModel returns the transcript to send to a model, with each
-// assistant message's Reasoning cleared. Thinking is kept on the session for
+// assistant message's Reasoning cleared and pruned messages replaced by their
+// notes. Thinking is kept on the session for
 // display and reload, but it is not replayed: it is stale context the model
 // does not need, it bloats the prompt, and some endpoints would read a
 // reasoning field back as prior thinking. Provider requests are built from this
@@ -271,6 +300,7 @@ func (s *Session) SnapshotForModel() []Message {
 	for i := range out {
 		out[i].Reasoning = ""
 	}
+	applyPruned(out)
 	return out
 }
 
@@ -462,6 +492,8 @@ func (s *Session) AllowCapability(cap string) {
 	s.AllowSession["cap:"+cap] = true
 }
 
+// Save writes the session file. It replaces the file atomically: saves happen
+// throughout a turn, and dying during one must not truncate the transcript.
 func (s *Session) Save(dir string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -472,7 +504,21 @@ func (s *Session) Save(dir string) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, s.ID+".json"), data, 0o600)
+	f, err := os.CreateTemp(dir, s.ID+".*.tmp") // created 0600
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), filepath.Join(dir, s.ID+".json"))
+	}
+	if err != nil {
+		os.Remove(f.Name())
+	}
+	return err
 }
 
 // Meta is a lightweight summary of a stored session, for listing.
@@ -508,45 +554,6 @@ func Load(dir, id string) (*Session, error) {
 		s.LastActive = s.CreatedAt
 	}
 	return &s, nil
-}
-
-// List returns stored sessions, newest-activity first. Corrupt files are
-// skipped.
-func List(dir string) []Meta {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return []Meta{}
-	}
-	out := []Meta{}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".json") {
-			continue
-		}
-		data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			continue
-		}
-		var s Session
-		if err := json.Unmarshal(data, &s); err != nil || s.ID == "" {
-			continue
-		}
-		last := s.LastActive
-		if last.IsZero() {
-			last = s.CreatedAt
-		}
-		out = append(out, Meta{
-			ID:         s.ID,
-			Root:       s.Root,
-			Title:      s.Title,
-			ProjectID:  s.ProjectID,
-			CreatedAt:  s.CreatedAt,
-			LastActive: last,
-			Archived:   s.Archived,
-			Messages:   len(s.Messages),
-		})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].LastActive.After(out[j].LastActive) })
-	return out
 }
 
 // Delete permanently removes a stored session file.

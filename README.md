@@ -12,6 +12,7 @@
 - **Bring your own model.** Use any model via OpenRouter, run on your **Claude subscription** through Claude Code (blocks serves its tools to Claude Code over MCP, so the governor and sandbox still apply), or run a **local model** (Ollama and any other OpenAI-compatible server) — blocks keeps its own tools either way. The provider and its models are chosen **per session** (the provider dropdown in Settings), so one tab can run on Claude while another runs a local model; each new session starts from the last provider and model you set.
 - **Interject without cancelling.** Send a message mid-turn: long-running commands are moved to the background and your message is delivered right away.
 - **Orchestrate subagents.** Spawn named workers in parallel and watch them in a current / paused / done board.
+- **Prune instead of compact.** `/prune` drops old messages the model no longer needs from its context. On loc the model also marks results it is done with, and they are dropped together after an hour idle or when the context is nearly full. They stay in the chat, and the model can recall them.
 - **Sessions you can find.** Full-text search across every past conversation.
 
 ## Install
@@ -61,8 +62,9 @@ in a single model turn. You need:
   model (`typesafe/jev-1.14`) that allows a call only when it is confident and
   asks you otherwise. Without one, the Claude judge is used.
 
-Each project gets one JS context that lives as long as blocks runs. Its saved
-`store` goes in `.dream/store.json` inside the project.
+Each session gets its own JS context, which lives until the session is closed or
+blocks quits. The saved `store` is shared by the project's sessions, in
+`.dream/store.json` inside the project.
 
 ### Local models
 
