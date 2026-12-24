@@ -351,7 +351,7 @@ func (a *Agent) RunPrompt(ctx context.Context, sess *session.Session, in session
 			Role:      session.RoleAssistant,
 			Content:   result.Content,
 			ToolCalls: result.ToolCalls,
-			// Reasoning: result.Reasoning,
+			Reasoning: result.Reasoning,
 		})
 
 		if len(result.ToolCalls) == 0 {

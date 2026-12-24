@@ -392,7 +392,7 @@ func TestServerTodoLoop(t *testing.T) {
 }
 
 // TestServerJudgeDenialFeedsBack drives a tool call the policy denies outright
-// (delete outside root). The denial must be returned to the model as a tool
+// (reading a file through sed). The denial must be returned to the model as a tool
 // result carrying the reason, and the turn must continue to a final answer
 // instead of stopping.
 func TestServerJudgeDenialFeedsBack(t *testing.T) {
@@ -407,7 +407,7 @@ func TestServerJudgeDenialFeedsBack(t *testing.T) {
 
 		for _, m := range body.Messages {
 			if m.Role == "system" && strings.Contains(m.Content, "security referee") {
-				sse(w, `{"choices":[{"delta":{"content":"{\"decision\":\"deny\",\"risk\":\"high\",\"reason\":\"outside root\"}"}}]}`)
+				sse(w, `{"choices":[{"delta":{"content":"{\"decision\":\"deny\",\"risk\":\"high\",\"reason\":\"judge\"}"}}]}`)
 				sse(w, "[DONE]")
 				return
 			}
@@ -417,9 +417,9 @@ func TestServerJudgeDenialFeedsBack(t *testing.T) {
 		}
 		step++
 		if step == 1 {
-			sse(w, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_deny","type":"function","function":{"name":"delete","arguments":"{\"path\":\"/etc/passwd\"}"}}]}}]}`)
+			sse(w, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_deny","type":"function","function":{"name":"bash","arguments":"{\"command\":\"sed -n 1p notes.txt\"}"}}]}}]}`)
 		} else {
-			sse(w, `{"choices":[{"delta":{"content":"cannot delete that, adapting"}}]}`)
+			sse(w, `{"choices":[{"delta":{"content":"cannot run that, adapting"}}]}`)
 		}
 		sse(w, "[DONE]")
 	}))
@@ -431,16 +431,16 @@ func TestServerJudgeDenialFeedsBack(t *testing.T) {
 	evs := listenEvents(t, base, token)
 	defer evs.close()
 
-	sendMessage(t, base, token, "delete /etc/passwd")
+	sendMessage(t, base, token, "show the first line")
 
 	got := evs.untilDone(t)
 	if !contains(got, `"type":"tool_result"`) {
 		t.Fatalf("denied call produced no tool_result; events=%v", got)
 	}
-	if sawDenial == "" || !strings.Contains(sawDenial, "delete outside project root") {
+	if sawDenial == "" || !strings.Contains(sawDenial, "use the read/edit/write tools") {
 		t.Fatalf("denial reason not fed back to model; saw=%q", sawDenial)
 	}
-	if !contains(got, `"text":"cannot delete that, adapting"`) {
+	if !contains(got, `"text":"cannot run that, adapting"`) {
 		t.Fatalf("turn did not continue after denial; events=%v", got)
 	}
 }

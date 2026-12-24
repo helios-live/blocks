@@ -25,9 +25,13 @@ func TestParse(t *testing.T) {
 	if err != nil || sid != "s1" || res == nil || res.Text != "done" {
 		t.Fatalf("sid=%q res=%+v err=%v", sid, res, err)
 	}
-	if len(evs) != 5 {
-		t.Fatalf("want 5 events, got %d: %+v", len(evs), evs)
+	if len(evs) != 6 {
+		t.Fatalf("want 6 events, got %d: %+v", len(evs), evs)
 	}
+	if evs[0].Kind != "session" || evs[0].SessionID != "s1" {
+		t.Fatalf("session id not announced first: %+v", evs[0])
+	}
+	evs = evs[1:]
 	if c := evs[2].ToolCalls; len(c) != 1 || c[0].Function.Name != "read" || c[0].Function.Arguments != `{"path":"a"}` {
 		t.Fatalf("tool call not decoded: %+v", evs[2])
 	}
@@ -52,9 +56,13 @@ func TestParseThinking(t *testing.T) {
 	if _, _, err := parse(strings.NewReader(stream), func(e Event) { evs = append(evs, e) }); err != nil {
 		t.Fatal(err)
 	}
-	if len(evs) != 5 {
-		t.Fatalf("want 5 events, got %d: %+v", len(evs), evs)
+	if len(evs) != 6 {
+		t.Fatalf("want 6 events, got %d: %+v", len(evs), evs)
 	}
+	if evs[0].Kind != "session" || evs[0].SessionID != "s1" {
+		t.Fatalf("session id not announced first: %+v", evs[0])
+	}
+	evs = evs[1:]
 	if evs[0].Kind != "thinking" || evs[0].Thinking != "Weighing " || evs[1].Thinking != "options." {
 		t.Fatalf("thinking deltas not decoded: %+v", evs[:2])
 	}

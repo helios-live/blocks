@@ -244,7 +244,7 @@ func TestGlobAndGrep(t *testing.T) {
 	if g.Error || g.Output != "x/one.go\n" {
 		t.Fatalf("glob: %q err=%v", g.Output, g.Error)
 	}
-	gr := GrepTool{}.Run(ctx, root, json.RawMessage(`{"pattern":"func foo"}`))
+	gr := GrepTool{}.Run(ctx, root, json.RawMessage(`{"pattern":"func foo","path":".","glob":"*","limit":10000}`))
 	if gr.Error || gr.Output == "(no matches)" {
 		t.Fatalf("grep: %q err=%v", gr.Output, gr.Error)
 	}
@@ -275,7 +275,7 @@ func TestReadOutsideGrant(t *testing.T) {
 		t.Fatalf("granted read: %q err=%v", r.Output, r.Error)
 	}
 	// And grep over an outside directory reaches it too.
-	gr := GrepTool{}.Run(granted, root, json.RawMessage(`{"pattern":"outside","path":`+strconv.Quote(outside)+`}`))
+	gr := GrepTool{}.Run(granted, root, json.RawMessage(`{"pattern":"outside","path":`+strconv.Quote(outside)+`,"glob":"*","limit":10000}`))
 	if gr.Error || gr.Output == "(no matches)" {
 		t.Fatalf("granted grep: %q err=%v", gr.Output, gr.Error)
 	}

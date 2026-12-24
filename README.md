@@ -8,8 +8,8 @@
 ## Why
 
 - **Smooth.** A native window with a streaming UI that stays responsive while the agent works — scrolling, long diffs and tool output don't stutter.
-- **Safe by default.** In the default **LLM Judge** mode, every tool call goes through a deterministic policy engine, then an LLM judge for ambiguous calls, then an approval prompt when in doubt. Other modes: **Accept edits**, **Plan** (read-only) and **YOLO** (no prompts). The mode is set per session (Shift+Tab or the mode chip), so each tab keeps its own; YOLO is never restored when a session is reopened after a restart. Even in YOLO, shell commands run inside a macOS Seatbelt sandbox that only allows writes to the project folder and temp dirs.
-- **Bring your own model.** Use any model via OpenRouter, run on your **Claude subscription** through Claude Code (blocks serves its tools to Claude Code over MCP, so the governor and sandbox still apply), or run a **local model** (Ollama and any other OpenAI-compatible server) — blocks keeps its own tools either way. The provider and its models are chosen **per session** (the provider dropdown in Settings), so one tab can run on Claude while another runs a local model; each new session starts from the last provider and model you set.
+- **Safe by default.** In the default **LLM Judge** mode, every tool call goes through a deterministic policy engine, then an LLM judge for ambiguous calls, then an approval prompt when in doubt. Other modes: **Accept edits**, **Plan** (read-only) and **YOLO** (no prompts). The mode is set per session (Shift+Tab or the mode chip), so each tab keeps its own, YOLO included, also after a restart. Even in YOLO, shell commands run inside a macOS Seatbelt sandbox that only allows writes to the project folder and temp dirs.
+- **Bring your own model.** Use any model via OpenRouter, run on your **Claude subscription** through Claude Code (blocks serves its tools to Claude Code over MCP, so the governor and sandbox still apply), or run a **local model** (Ollama and any other OpenAI-compatible server) — blocks keeps its own tools either way. The provider and its models are chosen **per session** (the model chip under the message box), so one tab can run on Claude while another runs a local model; each new session starts from the last provider and model you set.
 - **Interject without cancelling.** Send a message mid-turn: long-running commands are moved to the background and your message is delivered right away.
 - **Orchestrate subagents.** Spawn named workers in parallel and watch them in a current / paused / done board.
 - **Prune instead of compact.** `/prune` drops old messages the model no longer needs from its context. On loc the model also marks results it is done with, and they are dropped together after an hour idle or when the context is nearly full. They stay in the chat, and the model can recall them.
@@ -39,7 +39,7 @@ xattr -d com.apple.quarantine /Applications/blocks.app
 
 ## Setup
 
-Open **Settings** and pick a backend:
+Click the model chip under the message box and pick a backend. Keys and the local endpoint are in **Settings**.
 
 | Backend | What you need |
 |---|---|

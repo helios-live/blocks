@@ -15,6 +15,8 @@ import (
 // Otherwise /status reports idle, Stop and approvals reach nothing, and the
 // running turn is orphaned with no indication in the UI.
 func TestResumeWhileRunningKeepsLiveState(t *testing.T) {
+	configDirOverride = t.TempDir()
+	defer func() { configDirOverride = testConfigDir }()
 	root := t.TempDir()
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body chatBody

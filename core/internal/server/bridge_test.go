@@ -2,10 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/helios-live/blocks/core/internal/orchestrator"
@@ -140,6 +141,7 @@ func TestSubagentActuallyRunsWork(t *testing.T) {
 	writeFile(t, root+"/notes.txt", "the secret is 42\n")
 
 	const task = "read notes.txt and report the number"
+	var fileRead atomic.Bool // the worker's model got the file's contents
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		c := readConvo(r)
@@ -148,6 +150,8 @@ func TestSubagentActuallyRunsWork(t *testing.T) {
 			if c.tools == 0 {
 				sse(w, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"s1","type":"function","function":{"name":"read","arguments":"{\"path\":\"notes.txt\"}"}}]}}]}`)
 			} else {
+				raw, _ := io.ReadAll(r.Body)
+				fileRead.Store(strings.Contains(string(raw), "the secret is 42"))
 				sse(w, `{"choices":[{"delta":{"content":"the number is 42"}}]}`)
 			}
 		} else {
@@ -186,15 +190,10 @@ func TestSubagentActuallyRunsWork(t *testing.T) {
 		t.Fatalf("wrong subagent: %+v", snap.Done[0])
 	}
 
-	// 2. The subagent must have actually run a read tool (proving real work).
-	sawSubagentRead := false
-	for _, line := range got {
-		if strings.Contains(line, `"type":"tool_call"`) && strings.Contains(line, `"tool":"read"`) {
-			sawSubagentRead = true
-		}
-	}
-	if !sawSubagentRead {
-		t.Fatalf("subagent never ran a tool; events=%v", got)
+	// 2. The subagent must have actually read the file (proving real work). A
+	// background worker's own events are not sent to the chat.
+	if !fileRead.Load() {
+		t.Fatalf("subagent never read the file; events=%v", got)
 	}
 
 	// 3. Its finding must reach the orchestrator as the tool result.
@@ -212,22 +211,22 @@ func TestSubagentActuallyRunsWork(t *testing.T) {
 // A worker must not be able to spawn its own workers (depth guard), even if the
 // model asks it to.
 func TestSubagentCannotNestBeyondDepth(t *testing.T) {
-	var mu sync.Mutex
-	turns := 0
+	// The worker runs in the background, so replies go by whose turn it is, not
+	// by the order requests arrive in.
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		mu.Lock()
-		turns++
-		n := turns
-		mu.Unlock()
-		switch n {
-		case 1:
-			sse(w, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"o1","type":"function","function":{"name":"subagent","arguments":"{\"action\":\"spawn\",\"name\":\"worker\",\"task\":\"do it\"}"}}]}}]}`)
-		case 2:
+		c := readConvo(r)
+		worker := c.firstUser == "do it"
+		switch {
+		case worker && c.tools == 0:
 			// The worker tries to delegate further — this must be refused.
 			sse(w, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"s1","type":"function","function":{"name":"subagent","arguments":"{\"action\":\"spawn\",\"name\":\"nested\",\"task\":\"do it again\"}"}}]}}]}`)
-		case 3:
+		case worker:
 			sse(w, `{"choices":[{"delta":{"content":"did it myself"}}]}`)
+		case c.tools == 0:
+			sse(w, `{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"o1","type":"function","function":{"name":"subagent","arguments":"{\"action\":\"spawn\",\"name\":\"worker\",\"task\":\"do it\"}"}}]}}]}`)
+		case c.tools == 1:
+			sse(w, waitCall("o2", c.lastSpawnID))
 		default:
 			sse(w, `{"choices":[{"delta":{"content":"done"}}]}`)
 		}
